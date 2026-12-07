@@ -148,7 +148,8 @@ CREATE POLICY "Access pins are viewable by anyone"
 DROP POLICY IF EXISTS "Psychologist or authenticated users can manage pins" ON public.access_pins;
 CREATE POLICY "Psychologist or authenticated users can manage pins"
   ON public.access_pins FOR ALL
-  USING (true);
+  USING (true)
+  WITH CHECK (true);
 
 
 -- 5. Create INTERVENTIONS Table (Clinical Videos & Guided Exercises)
@@ -189,7 +190,8 @@ CREATE POLICY "Interventions are viewable by everyone"
 DROP POLICY IF EXISTS "Allow managing interventions" ON public.interventions;
 CREATE POLICY "Allow managing interventions"
   ON public.interventions FOR ALL
-  USING (true);
+  USING (true)
+  WITH CHECK (true);
 
 
 -- 6. Create ARTICLES Table (Psychoeducation & Articles)
@@ -218,7 +220,8 @@ CREATE POLICY "Articles are viewable by everyone"
 DROP POLICY IF EXISTS "Allow managing articles" ON public.articles;
 CREATE POLICY "Allow managing articles"
   ON public.articles FOR ALL
-  USING (true);
+  USING (true)
+  WITH CHECK (true);
 
 
 -- 7. Create NOTIFICATIONS Table
@@ -233,17 +236,47 @@ CREATE TABLE IF NOT EXISTS public.notifications (
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS type TEXT DEFAULT 'system';
+ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS read BOOLEAN DEFAULT false;
+ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
+
 ALTER TABLE public.notifications ENABLE ROW LEVEL SECURITY;
 
-DROP POLICY IF EXISTS "Notifications are viewable by everyone" ON public.notifications;
+-- Drop existing policies first so altering user_id type cannot fail on legacy policy definitions
+DO $$
+DECLARE p RECORD;
+BEGIN
+  FOR p IN (
+    SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'notifications'
+  ) LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.notifications', p.policyname);
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE r RECORD;
+BEGIN
+  FOR r IN (
+    SELECT conname
+    FROM pg_constraint
+    WHERE conrelid = 'public.notifications'::regclass AND contype = 'f'
+  ) LOOP
+    EXECUTE format('ALTER TABLE public.notifications DROP CONSTRAINT IF EXISTS %I', r.conname);
+  END LOOP;
+
+  ALTER TABLE public.notifications ALTER COLUMN user_id TYPE TEXT USING user_id::text;
+EXCEPTION WHEN OTHERS THEN
+  NULL;
+END $$;
+
 CREATE POLICY "Notifications are viewable by everyone"
   ON public.notifications FOR SELECT
   USING (true);
 
-DROP POLICY IF EXISTS "Allow managing notifications" ON public.notifications;
 CREATE POLICY "Allow managing notifications"
   ON public.notifications FOR ALL
-  USING (true);
+  USING (true)
+  WITH CHECK (true);
 
 
 -- 8. Create MOMENTS Table (Words & Moments Photo Gallery)
@@ -266,10 +299,11 @@ CREATE POLICY "Moments are viewable by everyone"
 DROP POLICY IF EXISTS "Allow managing moments" ON public.moments;
 CREATE POLICY "Allow managing moments"
   ON public.moments FOR ALL
-  USING (true);
+  USING (true)
+  WITH CHECK (true);
 
 
--- 9. Enable Real-Time Sync for Appointments, Notifications, Interventions, PINs, Articles & Moments
+-- 9. Enable Real-Time Sync Safely for All Clinic Tables
 ALTER TABLE public.appointments REPLICA IDENTITY FULL;
 ALTER TABLE public.notifications REPLICA IDENTITY FULL;
 ALTER TABLE public.interventions REPLICA IDENTITY FULL;
@@ -278,26 +312,32 @@ ALTER TABLE public.articles REPLICA IDENTITY FULL;
 ALTER TABLE public.moments REPLICA IDENTITY FULL;
 
 DO $$
+DECLARE
+  is_all BOOLEAN := false;
+  tbl TEXT;
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'appointments') THEN
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.appointments;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'notifications') THEN
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.notifications;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'interventions') THEN
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.interventions;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'access_pins') THEN
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.access_pins;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'articles') THEN
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.articles;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'moments') THEN
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.moments;
+  SELECT puballtables INTO is_all FROM pg_publication WHERE pubname = 'supabase_realtime';
+  IF FOUND AND NOT is_all THEN
+    FOREACH tbl IN ARRAY ARRAY['appointments', 'notifications', 'interventions', 'access_pins', 'articles', 'moments'] LOOP
+      IF NOT EXISTS (
+        SELECT 1
+        FROM pg_publication_tables
+        WHERE pubname = 'supabase_realtime'
+          AND schemaname = 'public'
+          AND tablename = tbl
+      ) THEN
+        BEGIN
+          EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I', tbl);
+        EXCEPTION WHEN OTHERS THEN
+          NULL;
+        END;
+      END IF;
+    END LOOP;
   END IF;
 END $$;
+
+-- Refresh PostgREST schema cache immediately
+NOTIFY pgrst, 'reload schema';
 
 
 -- ==============================================================================

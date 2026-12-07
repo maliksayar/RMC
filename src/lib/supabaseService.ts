@@ -470,8 +470,8 @@ export const dbService = {
   // ===============================
   // NOTIFICATIONS
   // ===============================
-  async getNotifications(userId?: string): Promise<SystemNotification[] | null> {
-    if (!isSupabaseConfigured) return null;
+  async getNotificationsWithStatus(userId?: string): Promise<{ data: SystemNotification[] | null; error?: string }> {
+    if (!isSupabaseConfigured) return { data: null, error: 'Supabase not configured' };
     try {
       let query = supabase.from('notifications').select('*').order('created_at', { ascending: false });
       if (userId) {
@@ -479,48 +479,76 @@ export const dbService = {
       }
       const { data, error } = await query;
       if (error || !data) {
+        const msg = error ? `${error.code ? `[${error.code}] ` : ''}${error.message}` : 'No data returned';
         if (error) console.warn('Supabase getNotifications error:', error);
-        return null;
+        return { data: null, error: msg };
       }
 
-      return data.map((item) => ({
-        id: item.id,
-        userId: item.user_id,
-        title: item.title,
-        message: item.message,
-        date: item.date,
-        read: Boolean(item.read),
-        type: item.type || 'system'
-      }));
-    } catch (e) {
+      return {
+        data: data.map((item) => ({
+          id: item.id,
+          userId: item.user_id,
+          title: item.title,
+          message: item.message,
+          date: item.date,
+          read: Boolean(item.read),
+          type: item.type || 'system'
+        }))
+      };
+    } catch (e: any) {
       console.warn('Supabase getNotifications error:', e);
-      return null;
+      return { data: null, error: e?.message || 'Failed loading notifications from Supabase' };
     }
   },
 
-  async createNotification(notif: SystemNotification): Promise<boolean> {
-    if (!isSupabaseConfigured) return false;
-    try {
-      const { error } = await supabase.from('notifications').insert({
-        id: notif.id,
-        user_id: notif.userId,
-        title: notif.title,
-        message: notif.message,
-        date: notif.date,
-        read: notif.read,
-        type: notif.type
-      });
+  async getNotifications(userId?: string): Promise<SystemNotification[] | null> {
+    const res = await this.getNotificationsWithStatus(userId);
+    return res.data;
+  },
 
-      if (error) {
-        if (error.code === '23505') return true;
+  async createNotificationDetailed(notif: SystemNotification): Promise<{ success: boolean; error?: string }> {
+    if (!isSupabaseConfigured) return { success: false, error: 'Supabase not configured' };
+    const candidate: Record<string, any> = {
+      id: notif.id,
+      user_id: notif.userId || 'all',
+      title: notif.title,
+      message: notif.message,
+      date: notif.date || 'Just now',
+      read: Boolean(notif.read),
+      type: notif.type || 'system'
+    };
+
+    let lastError = '';
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        const { error } = await supabase.from('notifications').insert({ ...candidate });
+        if (!error) return { success: true };
+        if (error.code === '23505') return { success: true };
+
+        lastError = `${error.code ? `[${error.code}] ` : ''}${error.message}`;
+        const missingColMatch =
+          error.message?.match(/Could not find the '([^']+)' column/i) ||
+          error.message?.match(/column "([^"]+)" of relation "notifications" does not exist/i);
+        if (missingColMatch && missingColMatch[1] && missingColMatch[1] in candidate) {
+          delete candidate[missingColMatch[1]];
+          continue;
+        }
+
         console.warn('Supabase createNotification error:', error);
-        return false;
+        return { success: false, error: lastError };
+      } catch (e: any) {
+        lastError = e?.message || 'Network or unexpected Supabase error';
+        console.warn('Supabase createNotification exception:', e);
+        return { success: false, error: lastError };
       }
-      return true;
-    } catch (e) {
-      console.warn('Supabase createNotification error:', e);
-      return false;
     }
+
+    return { success: false, error: lastError || 'Failed saving notification' };
+  },
+
+  async createNotification(notif: SystemNotification): Promise<boolean> {
+    const res = await this.createNotificationDetailed(notif);
+    return res.success;
   },
 
   async markNotificationRead(id: string): Promise<boolean> {

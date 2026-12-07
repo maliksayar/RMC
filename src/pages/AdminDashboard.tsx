@@ -74,26 +74,121 @@ const VALID_ADMIN_TABS = new Set<AdminTab>([
   'profile'
 ]);
 
-const SUPABASE_APPOINTMENT_FIX_SQL = `-- Run in Supabase Dashboard -> SQL Editor if appointments fail to sync:
+const SUPABASE_APPOINTMENT_FIX_SQL = `-- Run in Supabase Dashboard -> SQL Editor -> New Query -> Run
 CREATE TABLE IF NOT EXISTS public.appointments (
-  id TEXT PRIMARY KEY, patient_id TEXT, patient_name TEXT NOT NULL, patient_phone TEXT NOT NULL,
-  patient_email TEXT NOT NULL, service TEXT NOT NULL DEFAULT 'Psychotherapy',
-  treatment_area TEXT DEFAULT 'General Consultation', type TEXT NOT NULL,
-  date TEXT NOT NULL, time_slot TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'confirmed',
-  notes TEXT, created_at TIMESTAMPTZ DEFAULT NOW()
+  id TEXT PRIMARY KEY,
+  patient_id TEXT,
+  patient_name TEXT NOT NULL,
+  patient_phone TEXT NOT NULL,
+  patient_email TEXT NOT NULL,
+  service TEXT NOT NULL DEFAULT 'Psychotherapy',
+  treatment_area TEXT DEFAULT 'General Consultation',
+  type TEXT NOT NULL CHECK (type IN ('online', 'offline')),
+  date TEXT NOT NULL,
+  time_slot TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN ('confirmed', 'pending', 'completed', 'cancelled')),
+  notes TEXT,
+  created_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS service TEXT DEFAULT 'Psychotherapy';
+ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS treatment_area TEXT DEFAULT 'General Consultation';
+ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS notes TEXT;
+ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
+
 ALTER TABLE public.appointments ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS "Anyone can book an appointment" ON public.appointments;
+
+-- Drop existing policies first so column/type migrations never fail on policy references
+DO $$
+DECLARE p RECORD;
+BEGIN
+  FOR p IN (SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'appointments') LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.appointments', p.policyname);
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE r RECORD;
+BEGIN
+  FOR r IN (SELECT conname FROM pg_constraint WHERE conrelid = 'public.appointments'::regclass AND contype = 'f') LOOP
+    EXECUTE format('ALTER TABLE public.appointments DROP CONSTRAINT IF EXISTS %I', r.conname);
+  END LOOP;
+  ALTER TABLE public.appointments ALTER COLUMN patient_id TYPE TEXT USING patient_id::text;
+  ALTER TABLE public.appointments ALTER COLUMN patient_id DROP NOT NULL;
+  ALTER TABLE public.appointments ALTER COLUMN treatment_area DROP NOT NULL;
+  ALTER TABLE public.appointments ALTER COLUMN treatment_area SET DEFAULT 'General Consultation';
+  ALTER TABLE public.appointments ALTER COLUMN service SET DEFAULT 'Psychotherapy';
+EXCEPTION WHEN OTHERS THEN NULL;
+END $$;
+
 CREATE POLICY "Anyone can book an appointment" ON public.appointments FOR INSERT WITH CHECK (true);
-DROP POLICY IF EXISTS "Appointments are viewable by everyone" ON public.appointments;
 CREATE POLICY "Appointments are viewable by everyone" ON public.appointments FOR SELECT USING (true);
-DROP POLICY IF EXISTS "Allow appointment status updates" ON public.appointments;
-CREATE POLICY "Allow appointment status updates" ON public.appointments FOR UPDATE USING (true);
-DROP POLICY IF EXISTS "Allow deleting appointments" ON public.appointments;
+CREATE POLICY "Allow appointment status updates" ON public.appointments FOR UPDATE USING (true) WITH CHECK (true);
 CREATE POLICY "Allow deleting appointments" ON public.appointments FOR DELETE USING (true);
+
+CREATE TABLE IF NOT EXISTS public.notifications (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  message TEXT NOT NULL,
+  date TEXT NOT NULL,
+  read BOOLEAN DEFAULT false,
+  type TEXT DEFAULT 'system',
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS type TEXT DEFAULT 'system';
+ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS read BOOLEAN DEFAULT false;
+ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
+
+ALTER TABLE public.notifications ENABLE ROW LEVEL SECURITY;
+
+DO $$
+DECLARE p RECORD;
+BEGIN
+  FOR p IN (SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'notifications') LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.notifications', p.policyname);
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE r RECORD;
+BEGIN
+  FOR r IN (SELECT conname FROM pg_constraint WHERE conrelid = 'public.notifications'::regclass AND contype = 'f') LOOP
+    EXECUTE format('ALTER TABLE public.notifications DROP CONSTRAINT IF EXISTS %I', r.conname);
+  END LOOP;
+  ALTER TABLE public.notifications ALTER COLUMN user_id TYPE TEXT USING user_id::text;
+EXCEPTION WHEN OTHERS THEN NULL;
+END $$;
+
+CREATE POLICY "Notifications are viewable by everyone" ON public.notifications FOR SELECT USING (true);
+CREATE POLICY "Allow managing notifications" ON public.notifications FOR ALL USING (true) WITH CHECK (true);
+
 ALTER TABLE public.appointments REPLICA IDENTITY FULL;
-ALTER PUBLICATION supabase_realtime ADD TABLE public.appointments;
-ALTER PUBLICATION supabase_realtime ADD TABLE public.notifications;`;
+ALTER TABLE public.notifications REPLICA IDENTITY FULL;
+
+DO $$
+DECLARE
+  is_all BOOLEAN := false;
+  tbl TEXT;
+BEGIN
+  SELECT puballtables INTO is_all FROM pg_publication WHERE pubname = 'supabase_realtime';
+  IF FOUND AND NOT is_all THEN
+    FOREACH tbl IN ARRAY ARRAY['appointments', 'notifications'] LOOP
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_publication_tables
+        WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = tbl
+      ) THEN
+        BEGIN
+          EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I', tbl);
+        EXCEPTION WHEN OTHERS THEN NULL;
+        END;
+      END IF;
+    END LOOP;
+  END IF;
+END $$;
+
+NOTIFY pgrst, 'reload schema';`;
 
 export const AdminDashboard: React.FC = () => {
   const {
@@ -121,10 +216,13 @@ export const AdminDashboard: React.FC = () => {
     addMoment,
     deleteMoment,
     notifications,
+    rawNotifications,
     markNotificationAsRead,
     markAllNotificationsAsRead,
     clearNotifications,
+    deleteNotificationGlobal,
     refreshNotifications,
+    notificationSyncError,
     soundAlertsEnabled,
     setSoundAlertsEnabled,
     broadcastNotification,
@@ -184,6 +282,7 @@ export const AdminDashboard: React.FC = () => {
   const [isSyncingApts, setIsSyncingApts] = useState(false);
   const [sqlCopied, setSqlCopied] = useState(false);
   const [notifHistoryFilter, setNotifHistoryFilter] = useState<'all' | 'bookings' | 'broadcasts'>('all');
+  const [broadcastTarget, setBroadcastTarget] = useState<string>('all');
   const [videoFilter, setVideoFilter] = useState<string>('all');
   const [videoSearch, setVideoSearch] = useState('');
 
@@ -202,7 +301,7 @@ export const AdminDashboard: React.FC = () => {
     if (next && typeof Notification !== 'undefined' && Notification.permission === 'default') {
       try {
         await Notification.requestPermission();
-      } catch {}
+      } catch { }
     }
   };
 
@@ -487,7 +586,7 @@ export const AdminDashboard: React.FC = () => {
   const handleBroadcast = (e: React.FormEvent) => {
     e.preventDefault();
     if (!broadcastTitle || !broadcastMsg) return;
-    broadcastNotification(broadcastTitle, broadcastMsg, 'all');
+    broadcastNotification(broadcastTitle, broadcastMsg, broadcastTarget || 'all');
     setLastBroadcast({ title: broadcastTitle.trim(), message: broadcastMsg.trim() });
     setBroadcastSent(true);
     setBroadcastTitle('');
@@ -499,7 +598,7 @@ export const AdminDashboard: React.FC = () => {
 
   // Filtered Notifications for Admin Center
   const adminUnreadCount = notifications.filter((n) => !n.read).length;
-  const filteredAdminNotifications = notifications.filter((n) => {
+  const filteredAdminNotifications = rawNotifications.filter((n) => {
     if (notifHistoryFilter === 'bookings') {
       return n.type === 'appointment' || n.title === 'New Patient Booking';
     }
@@ -580,15 +679,25 @@ export const AdminDashboard: React.FC = () => {
             type="button"
             onClick={handleToggleSoundAndBrowserAlerts}
             title="Toggle real-time chime and desktop alerts for new bookings"
-            className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors flex items-center gap-1.5 whitespace-nowrap ${
-              soundAlertsEnabled
-                ? 'bg-emerald-950/70 border-emerald-700 text-emerald-300 hover:bg-emerald-900/80'
-                : 'bg-neutral-900 border-neutral-700 text-neutral-400 hover:text-white'
-            }`}
+            className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors flex items-center gap-1.5 whitespace-nowrap ${soundAlertsEnabled
+              ? 'bg-emerald-950/70 border-emerald-700 text-emerald-300 hover:bg-emerald-900/80'
+              : 'bg-neutral-900 border-neutral-700 text-neutral-400 hover:text-white'
+              }`}
           >
             {soundAlertsEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
             <span>{soundAlertsEnabled ? 'Alerts On' : 'Muted'}</span>
           </button>
+
+          {adminUnreadCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('broadcast')}
+              className="px-3 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Bell className="w-3.5 h-3.5" />
+              <span>{adminUnreadCount} Alert{adminUnreadCount > 1 ? 's' : ''}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -613,24 +722,29 @@ export const AdminDashboard: React.FC = () => {
         </div>
       </div>
 
-      {/* Diagnostic Warning Banner (only visible if Supabase rejects appointment read/write or bookings await cloud push) */}
-      {(appointmentSyncError || pendingSyncCount > 0) && (
+      {/* Diagnostic Warning Banner (only visible if Supabase rejects read/write or bookings await cloud push) */}
+      {(appointmentSyncError || notificationSyncError || pendingSyncCount > 0) && (
         <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
           <div className="flex items-start gap-2.5 min-w-0">
             <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
             <div className="space-y-0.5 min-w-0">
               <div className="font-bold">
-                {appointmentSyncError
-                  ? 'Supabase Appointment Sync Issue Detected'
+                {appointmentSyncError || notificationSyncError
+                  ? 'Supabase Database Sync Issue Detected'
                   : `${pendingSyncCount} local appointment(s) pending cloud push`}
               </div>
               {appointmentSyncError && (
                 <p className="text-[11px] font-mono text-amber-900 wrap-break-word">
-                  {appointmentSyncError}
+                  Appointments: {appointmentSyncError}
+                </p>
+              )}
+              {notificationSyncError && (
+                <p className="text-[11px] font-mono text-amber-900 wrap-break-word">
+                  Notifications: {notificationSyncError}
                 </p>
               )}
               <p className="text-[11px] text-amber-800">
-                If appointments from other devices are blocked by old database rules, copy and run the updated SQL in your Supabase SQL Editor.
+                If appointments or website notifications from other devices are blocked by old database rules, copy and run the updated SQL in your Supabase SQL Editor.
               </p>
             </div>
           </div>
@@ -675,19 +789,17 @@ export const AdminDashboard: React.FC = () => {
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id as any)}
-              className={`shrink-0 px-3 sm:px-4 py-2 sm:py-2.5 rounded-lg text-xs font-semibold flex items-center gap-2 whitespace-nowrap transition-all ${
-                active
-                  ? 'bg-neutral-950 text-white shadow-xs'
-                  : 'bg-white text-neutral-600 hover:text-black hover:bg-neutral-100 border border-neutral-200'
-              }`}
+              className={`shrink-0 px-3 sm:px-4 py-2 sm:py-2.5 rounded-lg text-xs font-semibold flex items-center gap-2 whitespace-nowrap transition-all ${active
+                ? 'bg-neutral-950 text-white shadow-xs'
+                : 'bg-white text-neutral-600 hover:text-black hover:bg-neutral-100 border border-neutral-200'
+                }`}
             >
               <Icon className="w-4 h-4" />
               <span>{tab.label}</span>
               {tab.count !== null && (
                 <span
-                  className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono ${
-                    active ? 'bg-neutral-800 text-white' : 'bg-neutral-200 text-neutral-700'
-                  }`}
+                  className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono ${active ? 'bg-neutral-800 text-white' : 'bg-neutral-200 text-neutral-700'
+                    }`}
                 >
                   {tab.count}
                 </span>
@@ -879,61 +991,60 @@ export const AdminDashboard: React.FC = () => {
                   </div>
                 ) : (
                   appointments.slice(0, 4).map((apt) => (
-                  <div
-                    key={apt.id}
-                    className="p-3.5 rounded-lg border border-neutral-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 hover:border-neutral-400 transition-colors"
-                  >
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-neutral-900 text-xs">{apt.patientName}</span>
-                        <span
-                          className={`text-[9px] font-mono uppercase px-1.5 py-0.5 rounded font-bold ${
-                            apt.status === 'confirmed'
+                    <div
+                      key={apt.id}
+                      className="p-3.5 rounded-lg border border-neutral-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 hover:border-neutral-400 transition-colors"
+                    >
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-neutral-900 text-xs">{apt.patientName}</span>
+                          <span
+                            className={`text-[9px] font-mono uppercase px-1.5 py-0.5 rounded font-bold ${apt.status === 'confirmed'
                               ? 'bg-emerald-100 text-emerald-800'
                               : apt.status === 'completed'
-                              ? 'bg-blue-100 text-blue-800'
-                              : apt.status === 'cancelled'
-                              ? 'bg-red-100 text-red-800'
-                              : 'bg-amber-100 text-amber-800'
-                          }`}
-                        >
-                          {apt.status}
-                        </span>
-                        <span className="text-[10px] text-neutral-400 font-mono">
-                          {apt.type === 'offline' ? 'In-Clinic (Bijbehara)' : 'Online Call'}
-                        </span>
+                                ? 'bg-blue-100 text-blue-800'
+                                : apt.status === 'cancelled'
+                                  ? 'bg-red-100 text-red-800'
+                                  : 'bg-amber-100 text-amber-800'
+                              }`}
+                          >
+                            {apt.status}
+                          </span>
+                          <span className="text-[10px] text-neutral-400 font-mono">
+                            {apt.type === 'offline' ? 'In-Clinic (Bijbehara)' : 'Online Call'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-neutral-500 mt-0.5">
+                          {apt.service ? `${apt.service} · ` : ''}<strong>{apt.date}</strong> at <strong>{apt.timeSlot}</strong>
+                        </p>
                       </div>
-                      <p className="text-[11px] text-neutral-500 mt-0.5">
-                        {apt.service ? `${apt.service} · ` : ''}<strong>{apt.date}</strong> at <strong>{apt.timeSlot}</strong>
-                      </p>
-                    </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <a
-                        href={buildDoctorToPatientWhatsAppUrl(apt)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="p-1.5 rounded-md border border-emerald-300 text-emerald-700 hover:bg-emerald-50 transition-colors"
-                        title="Send Status Update to Patient on WhatsApp"
-                      >
-                        <MessageCircle className="w-3.5 h-3.5" />
-                      </a>
-                      <a
-                        href={`tel:${apt.patientPhone || ''}`}
-                        className="p-1.5 rounded-md border border-neutral-300 text-neutral-700 hover:bg-neutral-100 transition-colors"
-                        title="Call Patient"
-                      >
-                        <Phone className="w-3.5 h-3.5" />
-                      </a>
-                      <button
-                        type="button"
-                        onClick={() => updateAppointmentStatus(apt.id, 'completed')}
-                        className="px-2 py-1 bg-neutral-900 text-white rounded text-[10px] font-semibold hover:bg-neutral-800"
-                      >
-                        Mark Done
-                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <a
+                          href={buildDoctorToPatientWhatsAppUrl(apt)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="p-1.5 rounded-md border border-emerald-300 text-emerald-700 hover:bg-emerald-50 transition-colors"
+                          title="Send Status Update to Patient on WhatsApp"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                        </a>
+                        <a
+                          href={`tel:${apt.patientPhone || ''}`}
+                          className="p-1.5 rounded-md border border-neutral-300 text-neutral-700 hover:bg-neutral-100 transition-colors"
+                          title="Call Patient"
+                        >
+                          <Phone className="w-3.5 h-3.5" />
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => updateAppointmentStatus(apt.id, 'completed')}
+                          className="px-2 py-1 bg-neutral-900 text-white rounded text-[10px] font-semibold hover:bg-neutral-800"
+                        >
+                          Mark Done
+                        </button>
+                      </div>
                     </div>
-                  </div>
                   ))
                 )}
               </div>
@@ -999,9 +1110,8 @@ export const AdminDashboard: React.FC = () => {
                     key={st}
                     type="button"
                     onClick={() => setAptFilter(st)}
-                    className={`px-3 py-1.5 sm:py-1 text-[11px] font-semibold rounded-md capitalize transition-colors whitespace-nowrap shrink-0 ${
-                      aptFilter === st ? 'bg-white text-black shadow-xs' : 'text-neutral-600 hover:text-black'
-                    }`}
+                    className={`px-3 py-1.5 sm:py-1 text-[11px] font-semibold rounded-md capitalize transition-colors whitespace-nowrap shrink-0 ${aptFilter === st ? 'bg-white text-black shadow-xs' : 'text-neutral-600 hover:text-black'
+                      }`}
                   >
                     {st}
                   </button>
@@ -1040,15 +1150,14 @@ export const AdminDashboard: React.FC = () => {
                           {apt.patientName}
                         </span>
                         <span
-                          className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded font-bold ${
-                            apt.status === 'confirmed'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : apt.status === 'completed'
+                          className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded font-bold ${apt.status === 'confirmed'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : apt.status === 'completed'
                               ? 'bg-blue-100 text-blue-800'
                               : apt.status === 'cancelled'
-                              ? 'bg-red-100 text-red-800'
-                              : 'bg-amber-100 text-amber-800'
-                          }`}
+                                ? 'bg-red-100 text-red-800'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
                         >
                           {apt.status}
                         </span>
@@ -1319,11 +1428,10 @@ export const AdminDashboard: React.FC = () => {
                         <div
                           key={video.id}
                           onClick={() => toggleVideoSelection(video.id)}
-                          className={`p-2 rounded text-xs flex items-center justify-between cursor-pointer transition-colors ${
-                            isSelected
-                              ? 'bg-neutral-900 text-white font-medium'
-                              : 'bg-neutral-50 hover:bg-neutral-100 text-neutral-800'
-                          }`}
+                          className={`p-2 rounded text-xs flex items-center justify-between cursor-pointer transition-colors ${isSelected
+                            ? 'bg-neutral-900 text-white font-medium'
+                            : 'bg-neutral-50 hover:bg-neutral-100 text-neutral-800'
+                            }`}
                         >
                           <div className="truncate pr-2">
                             <span className="block truncate">{video.title}</span>
@@ -1332,7 +1440,7 @@ export const AdminDashboard: React.FC = () => {
                           <input
                             type="checkbox"
                             checked={isSelected}
-                            onChange={() => {}}
+                            onChange={() => { }}
                             className="rounded text-black shrink-0"
                           />
                         </div>
@@ -1376,13 +1484,12 @@ export const AdminDashboard: React.FC = () => {
                         {pin.code}
                       </span>
                       <span
-                        className={`text-[9px] font-mono uppercase px-2 py-0.5 rounded font-bold ${
-                          pin.status === 'active'
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : pin.status === 'revoked'
+                        className={`text-[9px] font-mono uppercase px-2 py-0.5 rounded font-bold ${pin.status === 'active'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : pin.status === 'revoked'
                             ? 'bg-red-100 text-red-800'
                             : 'bg-neutral-200 text-neutral-700'
-                        }`}
+                          }`}
                       >
                         {pin.status}
                       </span>
@@ -1440,11 +1547,10 @@ export const AdminDashboard: React.FC = () => {
           <div className="p-4 rounded-xl border border-neutral-200 bg-white shadow-xs flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
             <div className="flex items-start sm:items-center gap-3 min-w-0 w-full">
               <div
-                className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${
-                  isCloudinaryConfigured
-                    ? 'bg-blue-50 text-blue-600 border border-blue-200'
-                    : 'bg-amber-50 text-amber-600 border border-amber-200'
-                }`}
+                className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${isCloudinaryConfigured
+                  ? 'bg-blue-50 text-blue-600 border border-blue-200'
+                  : 'bg-amber-50 text-amber-600 border border-amber-200'
+                  }`}
               >
                 <Cloud className="w-5 h-5" />
               </div>
@@ -1454,11 +1560,10 @@ export const AdminDashboard: React.FC = () => {
                     Cloudinary Clinical Video Storage
                   </span>
                   <span
-                    className={`text-[9px] font-mono uppercase px-2 py-0.5 rounded font-bold shrink-0 ${
-                      isCloudinaryConfigured
-                        ? 'bg-emerald-100 text-emerald-800'
-                        : 'bg-amber-100 text-amber-800'
-                    }`}
+                    className={`text-[9px] font-mono uppercase px-2 py-0.5 rounded font-bold shrink-0 ${isCloudinaryConfigured
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-amber-100 text-amber-800'
+                      }`}
                   >
                     {isCloudinaryConfigured ? 'Live Connected' : 'Local Preview Mode'}
                   </span>
@@ -1500,11 +1605,10 @@ export const AdminDashboard: React.FC = () => {
                   key={cat}
                   type="button"
                   onClick={() => setVideoFilter(cat)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
-                    videoFilter === cat
-                      ? 'bg-black text-white'
-                      : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200'
-                  }`}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${videoFilter === cat
+                    ? 'bg-black text-white'
+                    : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200'
+                    }`}
                 >
                   {cat === 'all' ? 'All Interventions' : cat}
                 </button>
@@ -1868,6 +1972,33 @@ export const AdminDashboard: React.FC = () => {
             <form onSubmit={handleBroadcast} className="space-y-3.5">
               <div>
                 <label className="block text-xs font-bold uppercase text-neutral-700 mb-1">
+                  Recipient Scope
+                </label>
+                <select
+                  value={broadcastTarget}
+                  onChange={(e) => setBroadcastTarget(e.target.value)}
+                  className="w-full px-3 py-2 border border-neutral-300 rounded-lg text-xs focus:outline-hidden focus:border-black bg-white"
+                >
+                  <option value="all">All Patients & Website Visitors (Public Broadcast)</option>
+                  {Array.from(
+                    new Map(
+                      appointments
+                        .filter((a) => a.patientName)
+                        .map((a) => [
+                          a.patientId && a.patientId !== 'guest' ? a.patientId : (a.patientEmail || a.id),
+                          a
+                        ])
+                    ).entries()
+                  ).map(([targetVal, apt]) => (
+                    <option key={targetVal} value={targetVal}>
+                      Patient: {apt.patientName} ({apt.patientPhone || apt.date})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase text-neutral-700 mb-1">
                   Notice Headline *
                 </label>
                 <input
@@ -1894,13 +2025,33 @@ export const AdminDashboard: React.FC = () => {
                 />
               </div>
 
-              <button
-                type="submit"
-                className="w-full py-2.5 bg-neutral-950 text-white text-xs font-semibold uppercase tracking-wider rounded-lg hover:bg-neutral-800 flex items-center justify-center gap-1.5 shadow-xs"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>Broadcast Live to Patients</span>
-              </button>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <button
+                  type="submit"
+                  className="flex-1 py-2.5 px-4 bg-neutral-950 text-white text-xs font-semibold uppercase tracking-wider rounded-lg hover:bg-neutral-800 flex items-center justify-center gap-1.5 shadow-xs"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{broadcastTarget === 'all' ? 'Broadcast Live' : 'Send Notification'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    broadcastNotification(
+                      'Clinic Notification Active',
+                      `Live test alert from ${docName} (${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}).`,
+                      'all'
+                    );
+                    setBroadcastSent(true);
+                    setLastBroadcast({
+                      title: 'Clinic Notification Active',
+                      message: `Live notice from ${docName} at Reality Mind Clinic.`
+                    });
+                  }}
+                  className="px-3.5 py-2.5 border border-neutral-300 text-neutral-800 hover:border-black rounded-lg text-xs font-semibold whitespace-nowrap"
+                >
+                  Send Test Alert
+                </button>
+              </div>
             </form>
           </div>
 
@@ -1956,11 +2107,10 @@ export const AdminDashboard: React.FC = () => {
                   key={opt.id}
                   type="button"
                   onClick={() => setNotifHistoryFilter(opt.id as any)}
-                  className={`px-3 py-1 text-[11px] font-semibold rounded-md whitespace-nowrap shrink-0 transition-colors ${
-                    notifHistoryFilter === opt.id
-                      ? 'bg-white text-black shadow-xs'
-                      : 'text-neutral-600 hover:text-black'
-                  }`}
+                  className={`px-3 py-1 text-[11px] font-semibold rounded-md whitespace-nowrap shrink-0 transition-colors ${notifHistoryFilter === opt.id
+                    ? 'bg-white text-black shadow-xs'
+                    : 'text-neutral-600 hover:text-black'
+                    }`}
                 >
                   {opt.label}
                 </button>
@@ -1977,18 +2127,30 @@ export const AdminDashboard: React.FC = () => {
                   <div
                     key={notif.id}
                     onClick={() => !notif.read && markNotificationAsRead(notif.id)}
-                    className={`p-3.5 rounded-lg border space-y-1.5 transition-colors cursor-pointer ${
-                      notif.read
-                        ? 'border-neutral-200 bg-neutral-50/60'
-                        : 'border-emerald-300 bg-emerald-50/50'
-                    }`}
+                    className={`p-3.5 rounded-lg border space-y-1.5 transition-colors cursor-pointer ${notif.read
+                      ? 'border-neutral-200 bg-neutral-50/60'
+                      : 'border-emerald-300 bg-emerald-50/50'
+                      }`}
                   >
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <div className="flex items-center gap-2 min-w-0">
                         {!notif.read && <span className="w-2 h-2 rounded-full bg-emerald-600 shrink-0" />}
                         <span className="font-bold text-neutral-900 truncate">{notif.title}</span>
                       </div>
-                      <span className="text-[10px] text-neutral-400 font-mono shrink-0">{notif.date}</span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-[10px] text-neutral-400 font-mono">{notif.date}</span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            deleteNotificationGlobal(notif.id);
+                          }}
+                          title="Delete notification globally"
+                          className="text-neutral-400 hover:text-red-600 p-0.5 transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
                     <p className="text-xs text-neutral-700 leading-relaxed">
                       {notif.message}
@@ -2567,11 +2729,10 @@ export const AdminDashboard: React.FC = () => {
                   <div className="space-y-2">
                     <label
                       htmlFor="moment-file-input"
-                      className={`relative flex flex-col items-center justify-center p-6 border-2 border-dashed rounded-xl cursor-pointer transition-colors ${
-                        isUploadingMoment
-                          ? 'border-neutral-400 bg-neutral-50 cursor-wait'
-                          : 'border-neutral-300 hover:border-black bg-neutral-50/60 hover:bg-neutral-50'
-                      }`}
+                      className={`relative flex flex-col items-center justify-center p-6 border-2 border-dashed rounded-xl cursor-pointer transition-colors ${isUploadingMoment
+                        ? 'border-neutral-400 bg-neutral-50 cursor-wait'
+                        : 'border-neutral-300 hover:border-black bg-neutral-50/60 hover:bg-neutral-50'
+                        }`}
                     >
                       <input
                         id="moment-file-input"

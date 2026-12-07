@@ -24,12 +24,14 @@ export const Navbar: React.FC = () => {
   const {
     isAdmin,
     currentUser,
-    localBookingIds,
     notifications,
+    isVisibleNotification,
     markNotificationAsRead,
     markAllNotificationsAsRead,
     clearNotifications,
+    refreshNotifications,
     setBookingModalOpen,
+    setPinModalOpen,
     openAuthModal,
     logout
   } = useApp();
@@ -40,34 +42,29 @@ export const Navbar: React.FC = () => {
   const [notifDropdownOpen, setNotifDropdownOpen] = useState(false);
   const [userDropdownOpen, setUserDropdownOpen] = useState(false);
 
-  const visibleNotifications = notifications.filter((n) => {
-    if (isAdmin) {
-      return (
-        n.title === 'New Patient Booking' ||
-        n.userId === '32d5ebbd-476a-4199-b9fe-4c2410ffa230' ||
-        n.userId === 'all'
-      );
-    }
-    if (n.title === 'New Patient Booking' || n.userId === '32d5ebbd-476a-4199-b9fe-4c2410ffa230') {
-      return false;
-    }
-    if (n.userId === 'all' || n.userId === 'guest') return true;
-    if (currentUser?.id && n.userId === currentUser.id) return true;
-    if (currentUser?.email && n.userId?.toLowerCase() === currentUser.email.toLowerCase()) return true;
-    if (localBookingIds.includes(n.userId) || localBookingIds.includes(n.id)) return true;
-    return false;
-  });
+  const visibleNotifications = notifications.filter(isVisibleNotification);
 
   const unreadCount = visibleNotifications.filter((n) => !n.read).length;
   const isActive = (path: string) => location.pathname === path;
 
+  const toggleNotifDropdown = () => {
+    const next = !notifDropdownOpen;
+    setMobileMenuOpen(false);
+    setNotifDropdownOpen(next);
+    if (next) {
+      refreshNotifications();
+    }
+  };
+
   const handleNotificationClick = (n: (typeof visibleNotifications)[number]) => {
     markNotificationAsRead(n.id);
-    setNotifDropdownOpen(false);
-    setMobileMenuOpen(false);
     if (isAdmin) {
+      setNotifDropdownOpen(false);
+      setMobileMenuOpen(false);
       navigate(n.type === 'appointment' ? '/admin?tab=appointments' : '/admin?tab=broadcast');
     } else if (currentUser) {
+      setNotifDropdownOpen(false);
+      setMobileMenuOpen(false);
       const targetTab =
         n.type === 'appointment'
           ? 'appointments'
@@ -75,6 +72,14 @@ export const Navbar: React.FC = () => {
           ? 'prescriptions'
           : 'notifications';
       navigate(`/patient-portal?tab=${targetTab}`);
+    } else if (n.type === 'pin') {
+      setNotifDropdownOpen(false);
+      setMobileMenuOpen(false);
+      setPinModalOpen(true);
+    } else if (n.type === 'appointment') {
+      setNotifDropdownOpen(false);
+      setMobileMenuOpen(false);
+      openAuthModal('signin');
     }
   };
 
@@ -146,6 +151,22 @@ export const Navbar: React.FC = () => {
           ))
         )}
       </div>
+
+      {currentUser && (
+        <div className="pt-2 mt-2 border-t border-neutral-100 text-center">
+          <button
+            type="button"
+            onClick={() => {
+              setNotifDropdownOpen(false);
+              setMobileMenuOpen(false);
+              navigate(isAdmin ? '/admin?tab=broadcast' : '/patient-portal?tab=notifications');
+            }}
+            className="text-[11px] font-semibold text-neutral-700 hover:text-black underline"
+          >
+            {isAdmin ? 'Open Notification Center' : 'Open Patient Notifications Tab'}
+          </button>
+        </div>
+      )}
     </>
   );
 
@@ -277,13 +298,13 @@ export const Navbar: React.FC = () => {
               <div className="relative">
                 <button
                   type="button"
-                  onClick={() => setNotifDropdownOpen(!notifDropdownOpen)}
+                  onClick={toggleNotifDropdown}
                   className="h-10 w-10 border border-neutral-200 rounded-md flex items-center justify-center text-neutral-700 hover:bg-neutral-100 transition-colors relative"
                   aria-label="Clinical notifications"
                 >
                   <Bell className="w-4 h-4" />
                   {unreadCount > 0 && (
-                    <span className="absolute -top-1 -right-1 w-4 h-4 bg-neutral-900 text-white text-[9px] font-bold rounded-full flex items-center justify-center">
+                    <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 bg-emerald-700 text-white text-[9px] font-bold rounded-full flex items-center justify-center">
                       {unreadCount}
                     </span>
                   )}
@@ -451,16 +472,13 @@ export const Navbar: React.FC = () => {
               <div className="relative">
                 <button
                   type="button"
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    setNotifDropdownOpen(!notifDropdownOpen);
-                  }}
+                  onClick={toggleNotifDropdown}
                   className="h-9 w-9 border border-neutral-200 rounded flex items-center justify-center text-neutral-700 hover:bg-neutral-100 transition-colors relative"
                   aria-label="Clinical notifications"
                 >
                   <Bell className="w-4 h-4" />
                   {unreadCount > 0 && (
-                    <span className="absolute -top-1 -right-1 w-4 h-4 bg-neutral-900 text-white text-[9px] font-bold rounded-full flex items-center justify-center">
+                    <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 bg-emerald-700 text-white text-[9px] font-bold rounded-full flex items-center justify-center">
                       {unreadCount}
                     </span>
                   )}

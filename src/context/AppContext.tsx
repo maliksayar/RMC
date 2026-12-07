@@ -73,11 +73,15 @@ interface AppContextType {
 
   // Notifications & Alerts
   notifications: SystemNotification[];
+  rawNotifications: SystemNotification[];
+  isVisibleNotification: (n: SystemNotification) => boolean;
   markNotificationAsRead: (id: string) => void;
   markAllNotificationsAsRead: (ids?: string[]) => void;
   clearNotifications: (ids?: string[]) => void;
+  deleteNotificationGlobal: (id: string) => void;
   broadcastNotification: (title: string, message: string, targetUserId?: string) => void;
   refreshNotifications: () => Promise<void>;
+  notificationSyncError: string | null;
   soundAlertsEnabled: boolean;
   setSoundAlertsEnabled: (enabled: boolean) => void;
   liveToast: LiveToastAlert | null;
@@ -144,29 +148,40 @@ const DUMMY_PIN_IDS = new Set(['pin-1', 'pin-2', 'pin-3', 'pin-demo-1']);
 const DUMMY_NOTIF_IDS = new Set(['notif-1', 'notif-2']);
 
 const PENDING_APT_KEY = 'rmc_pending_apt_ids';
+const PENDING_NOTIF_KEY = 'rmc_pending_notif_ids';
 const APT_RESCUE_DONE_KEY = 'rmc_apt_rescue_v1';
 const MY_BOOKINGS_KEY = 'rmc_my_booking_ids';
 const NOTIFS_KEY = 'rmc_notifications';
+const READ_NOTIFS_KEY = 'rmc_read_notif_ids';
+const DISMISSED_NOTIFS_KEY = 'rmc_dismissed_notif_ids';
 const SOUND_ALERTS_KEY = 'rmc_sound_alerts';
 
-const getPendingAptIds = (): string[] => {
+const readIdList = (key: string): string[] => {
   try {
-    const raw = localStorage.getItem(PENDING_APT_KEY);
+    const raw = localStorage.getItem(key);
     return raw ? JSON.parse(raw) : [];
   } catch {
     return [];
   }
 };
 
-const addPendingAptId = (id: string) => {
-  const next = Array.from(new Set([...getPendingAptIds(), id]));
-  localStorage.setItem(PENDING_APT_KEY, JSON.stringify(next));
+const addIdToList = (key: string, id: string) => {
+  const next = Array.from(new Set([...readIdList(key), id]));
+  localStorage.setItem(key, JSON.stringify(next));
 };
 
-const removePendingAptId = (id: string) => {
-  const next = getPendingAptIds().filter((x) => x !== id);
-  localStorage.setItem(PENDING_APT_KEY, JSON.stringify(next));
+const removeIdFromList = (key: string, id: string) => {
+  const next = readIdList(key).filter((x) => x !== id);
+  localStorage.setItem(key, JSON.stringify(next));
 };
+
+const getPendingAptIds = (): string[] => readIdList(PENDING_APT_KEY);
+const addPendingAptId = (id: string) => addIdToList(PENDING_APT_KEY, id);
+const removePendingAptId = (id: string) => removeIdFromList(PENDING_APT_KEY, id);
+
+const getPendingNotifIds = (): string[] => readIdList(PENDING_NOTIF_KEY);
+const addPendingNotifId = (id: string) => addIdToList(PENDING_NOTIF_KEY, id);
+const removePendingNotifId = (id: string) => removeIdFromList(PENDING_NOTIF_KEY, id);
 
 const isCleanNotification = (n: SystemNotification): boolean => {
   if (!n || !n.id) return false;
@@ -316,8 +331,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   });
 
-  // Notifications (Persistent + Cloud-synced; no legacy fake demo notifications)
-  const [notifications, setNotifications] = useState<SystemNotification[]>(() => {
+  // Notifications (Persistent + Cloud-synced; per-viewer read/dismissed tracking prevents shared broadcast collisions)
+  const [rawNotifications, setRawNotifications] = useState<SystemNotification[]>(() => {
     try {
       const saved = localStorage.getItem(NOTIFS_KEY);
       if (saved) {
@@ -328,9 +343,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return [];
   });
 
+  const [readNotifIds, setReadNotifIds] = useState<string[]>(() => readIdList(READ_NOTIFS_KEY));
+  const [dismissedNotifIds, setDismissedNotifIds] = useState<string[]>(() => readIdList(DISMISSED_NOTIFS_KEY));
+
   // Real-time & sync health telemetry
   const [lastAppointmentsSyncAt, setLastAppointmentsSyncAt] = useState<string | null>(null);
   const [appointmentSyncError, setAppointmentSyncError] = useState<string | null>(null);
+  const [notificationSyncError, setNotificationSyncError] = useState<string | null>(null);
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(() => getPendingAptIds().length);
   const [realtimeStatus, setRealtimeStatus] = useState<'connecting' | 'connected' | 'polling'>('connecting');
   const [liveToast, setLiveToast] = useState<LiveToastAlert | null>(null);
@@ -354,13 +373,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   appointmentsRef.current = appointments;
   const localBookingIdsRef = useRef(localBookingIds);
   localBookingIdsRef.current = localBookingIds;
+  const readNotifSetRef = useRef<Set<string>>(new Set(readNotifIds));
+  readNotifSetRef.current = new Set(readNotifIds);
+  const dismissedNotifSetRef = useRef<Set<string>>(new Set(dismissedNotifIds));
+  dismissedNotifSetRef.current = new Set(dismissedNotifIds);
   const realtimeChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
   const isSyncingAptsRef = useRef(false);
   const isSyncingNotifsRef = useRef(false);
   const initialAptsSyncedRef = useRef(false);
   const initialNotifsSyncedRef = useRef(false);
   const seenAptIdsRef = useRef<Set<string>>(new Set(appointments.map((a) => a.id)));
-  const seenNotifIdsRef = useRef<Set<string>>(new Set(notifications.map((n) => n.id)));
+  const seenNotifIdsRef = useRef<Set<string>>(new Set(rawNotifications.map((n) => n.id)));
   const toastTimerRef = useRef<number | null>(null);
 
   const dismissLiveToast = useCallback(() => {
@@ -443,8 +466,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [moments]);
 
   useEffect(() => {
-    localStorage.setItem(NOTIFS_KEY, JSON.stringify(notifications));
-  }, [notifications]);
+    localStorage.setItem(NOTIFS_KEY, JSON.stringify(rawNotifications));
+  }, [rawNotifications]);
+
+  useEffect(() => {
+    localStorage.setItem(READ_NOTIFS_KEY, JSON.stringify(readNotifIds));
+  }, [readNotifIds]);
+
+  useEffect(() => {
+    localStorage.setItem(DISMISSED_NOTIFS_KEY, JSON.stringify(dismissedNotifIds));
+  }, [dismissedNotifIds]);
 
   useEffect(() => {
     localStorage.setItem(MY_BOOKINGS_KEY, JSON.stringify(localBookingIds));
@@ -459,16 +490,55 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (n.title === 'New Patient Booking' || n.userId === '32d5ebbd-476a-4199-b9fe-4c2410ffa230') {
         return false;
       }
-      if (n.userId === 'all') return true;
+      if (n.userId === 'all' || n.userId === 'guest') return true;
       const user = currentUserRef.current;
+      const targetLower = (n.userId || '').toLowerCase().trim();
+      const userEmail = (user?.email || '').toLowerCase().trim();
+      const userPhoneTail = (user?.phone || '').replace(/\D/g, '').slice(-10);
+      const userName = (user?.name || '').toLowerCase().trim();
+
       if (user?.id && n.userId === user.id) return true;
-      if (user?.email && n.userId?.toLowerCase() === user.email.toLowerCase()) return true;
+      if (userEmail && targetLower === userEmail) return true;
       if (localBookingIdsRef.current.includes(n.userId) || localBookingIdsRef.current.includes(n.id)) {
         return true;
+      }
+
+      // Also match notifications linked to any appointment matching the logged-in patient's email/phone/name
+      if (user) {
+        const matchedApt = appointmentsRef.current.some((apt) => {
+          const sameUserApt =
+            (user.id && apt.patientId === user.id) ||
+            (userEmail && apt.patientEmail?.toLowerCase().trim() === userEmail) ||
+            (userPhoneTail.length >= 10 && apt.patientPhone?.replace(/\D/g, '').slice(-10) === userPhoneTail) ||
+            (userName && apt.patientName?.toLowerCase().trim() === userName);
+          if (!sameUserApt) return false;
+          return (
+            n.userId === apt.patientId ||
+            n.userId === apt.id ||
+            (apt.patientEmail && targetLower === apt.patientEmail.toLowerCase().trim()) ||
+            n.message.includes(`[${apt.id}]`)
+          );
+        });
+        if (matchedApt) return true;
       }
       return false;
     },
     []
+  );
+
+  const isVisibleNotification = useCallback(
+    (n: SystemNotification): boolean => {
+      if (dismissedNotifSetRef.current.has(n.id)) return false;
+      if (isAdminRef.current) {
+        return (
+          n.title === 'New Patient Booking' ||
+          n.userId === '32d5ebbd-476a-4199-b9fe-4c2410ffa230' ||
+          n.userId === 'all'
+        );
+      }
+      return isPatientScopedNotif(n);
+    },
+    [isPatientScopedNotif]
   );
 
   const syncAppointmentsFromCloud = useCallback(async () => {
@@ -574,50 +644,90 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!isSupabaseConfigured || isSyncingNotifsRef.current) return;
     isSyncingNotifsRef.current = true;
     try {
-      const dbNotifs = await dbService.getNotifications();
-      if (dbNotifs === null) return;
+      const { data: dbNotifs, error: fetchError } = await dbService.getNotificationsWithStatus();
+      if (dbNotifs === null) {
+        if (fetchError) setNotificationSyncError(fetchError);
+        return;
+      }
+
+      setNotificationSyncError(null);
 
       const cleanServer = dbNotifs.filter(isCleanNotification);
       const serverIds = new Set(cleanServer.map((n) => n.id));
+      const pendingSet = new Set(getPendingNotifIds());
 
-      setNotifications((prev) => {
-        const localUnsynced = prev.filter((n) => !serverIds.has(n.id) && isCleanNotification(n));
-        // Push local unsynced notifications quietly
-        if (localUnsynced.length > 0) {
-          localUnsynced.forEach((n) => {
-            dbService.createNotification(n).catch(() => {});
-          });
-        }
-        const combined = [...cleanServer, ...localUnsynced];
+      // Retry only genuinely pending local notifications created on this browser
+      let savedLocal: SystemNotification[] = [];
+      try {
+        const raw = localStorage.getItem(NOTIFS_KEY);
+        if (raw) savedLocal = JSON.parse(raw);
+      } catch {}
 
-        if (initialNotifsSyncedRef.current) {
-          const freshForViewer = combined.find((n) => {
-            if (seenNotifIdsRef.current.has(n.id) || n.read) return false;
-            if (isAdminRef.current) {
-              return n.title === 'New Patient Booking' || n.userId === '32d5ebbd-476a-4199-b9fe-4c2410ffa230';
-            }
-            return isPatientScopedNotif(n);
-          });
+      const toSync = savedLocal.filter(
+        (n) => !serverIds.has(n.id) && pendingSet.has(n.id) && isCleanNotification(n)
+      );
 
-          if (freshForViewer && (!isAdminRef.current || freshForViewer.title !== 'New Patient Booking')) {
-            showLiveToast({
-              id: freshForViewer.id,
-              title: freshForViewer.title,
-              message: freshForViewer.message,
-              kind: 'notification',
-              link: isAdminRef.current ? '/admin?tab=broadcast' : '/patient-portal?tab=notifications'
-            });
-            if (soundAlertsRef.current) playNotificationChime();
-            triggerBrowserNotification(freshForViewer.title, freshForViewer.message);
+      const syncedNow: SystemNotification[] = [];
+      const stillPending: SystemNotification[] = [];
+
+      await Promise.all(
+        toSync.map(async (n) => {
+          const res = await dbService.createNotificationDetailed(n);
+          if (res.success) {
+            removePendingNotifId(n.id);
+            syncedNow.push(n);
+          } else {
+            stillPending.push(n);
+            if (res.error) setNotificationSyncError(res.error);
           }
-        }
+        })
+      );
 
-        combined.forEach((n) => seenNotifIdsRef.current.add(n.id));
-        initialNotifsSyncedRef.current = true;
-        return combined;
+      cleanServer.forEach((n) => {
+        if (pendingSet.has(n.id)) removePendingNotifId(n.id);
       });
-    } catch (e) {
+
+      const byId = new Map<string, SystemNotification>();
+      for (const n of [...syncedNow, ...stillPending, ...cleanServer]) {
+        byId.set(n.id, n);
+      }
+      const combined = Array.from(byId.values());
+
+      if (initialNotifsSyncedRef.current) {
+        const freshForViewer = combined.find((n) => {
+          if (
+            seenNotifIdsRef.current.has(n.id) ||
+            n.read ||
+            readNotifSetRef.current.has(n.id) ||
+            dismissedNotifSetRef.current.has(n.id)
+          ) {
+            return false;
+          }
+          if (isAdminRef.current) {
+            return n.title === 'New Patient Booking' || n.userId === '32d5ebbd-476a-4199-b9fe-4c2410ffa230';
+          }
+          return isPatientScopedNotif(n);
+        });
+
+        if (freshForViewer && (!isAdminRef.current || freshForViewer.title !== 'New Patient Booking')) {
+          showLiveToast({
+            id: freshForViewer.id,
+            title: freshForViewer.title,
+            message: freshForViewer.message,
+            kind: 'notification',
+            link: isAdminRef.current ? '/admin?tab=broadcast' : '/patient-portal?tab=notifications'
+          });
+          if (soundAlertsRef.current) playNotificationChime();
+          triggerBrowserNotification(freshForViewer.title, freshForViewer.message);
+        }
+      }
+
+      combined.forEach((n) => seenNotifIdsRef.current.add(n.id));
+      initialNotifsSyncedRef.current = true;
+      setRawNotifications(combined);
+    } catch (e: any) {
       console.warn('Failed syncing notifications from Supabase:', e);
+      setNotificationSyncError(e?.message || 'Notification sync failed');
     } finally {
       isSyncingNotifsRef.current = false;
     }
@@ -921,7 +1031,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       .on('broadcast', { event: 'notification_created' }, async ({ payload }) => {
         const incomingNotif = payload?.notification as SystemNotification | undefined;
         if (incomingNotif?.id && isCleanNotification(incomingNotif)) {
-          setNotifications((prev) => {
+          setRawNotifications((prev) => {
             if (prev.some((n) => n.id === incomingNotif.id)) return prev;
             return [incomingNotif, ...prev];
           });
@@ -930,22 +1040,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ? incomingNotif.title === 'New Patient Booking'
               : isPatientScopedNotif(incomingNotif);
 
-          if (shouldAlert && !seenNotifIdsRef.current.has(incomingNotif.id)) {
+          if (
+            shouldAlert &&
+            !seenNotifIdsRef.current.has(incomingNotif.id) &&
+            !dismissedNotifSetRef.current.has(incomingNotif.id)
+          ) {
             seenNotifIdsRef.current.add(incomingNotif.id);
-            if (!isAdminRef.current) {
-              showLiveToast({
-                id: incomingNotif.id,
-                title: incomingNotif.title,
-                message: incomingNotif.message,
-                kind: 'notification',
-                link: '/patient-portal?tab=notifications'
-              });
-              if (soundAlertsRef.current) playNotificationChime();
-              triggerBrowserNotification(incomingNotif.title, incomingNotif.message);
-            }
+            showLiveToast({
+              id: incomingNotif.id,
+              title: incomingNotif.title,
+              message: incomingNotif.message,
+              kind: 'notification',
+              link: isAdminRef.current
+                ? incomingNotif.type === 'appointment'
+                  ? '/admin?tab=appointments'
+                  : '/admin?tab=broadcast'
+                : '/patient-portal?tab=notifications'
+            });
+            if (soundAlertsRef.current) playNotificationChime();
+            triggerBrowserNotification(incomingNotif.title, incomingNotif.message);
           }
         }
         await syncNotificationsFromCloud();
+      })
+      .on('broadcast', { event: 'notification_deleted' }, ({ payload }) => {
+        if (payload?.id) {
+          setRawNotifications((prev) => prev.filter((n) => n.id !== payload.id));
+        }
       })
       .subscribe((status) => {
         if (status === 'SUBSCRIBED') {
@@ -1189,6 +1310,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveUnlockedPin(null);
   };
 
+  const persistNotification = useCallback(
+    async (notif: SystemNotification) => {
+      seenNotifIdsRef.current.add(notif.id);
+      addPendingNotifId(notif.id);
+      setRawNotifications((prev) => [notif, ...prev.filter((n) => n.id !== notif.id)]);
+
+      if (isSupabaseConfigured) {
+        const res = await dbService.createNotificationDetailed(notif);
+        if (res.success) {
+          removePendingNotifId(notif.id);
+          setNotificationSyncError(null);
+        } else if (res.error) {
+          setNotificationSyncError(res.error);
+        }
+        broadcastLiveEvent('notification_created', { notification: notif });
+      }
+    },
+    [broadcastLiveEvent]
+  );
+
   // Verify PIN logic
   const verifyAndUnlockPin = (
     code: string
@@ -1223,19 +1364,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     // Add alert notification
     const newNotif: SystemNotification = {
-      id: `notif-${Date.now()}`,
-      userId: currentUser?.id || 'guest',
+      id: `notif-pinunlock-${Date.now()}`,
+      userId: currentUser?.id || currentUser?.email || 'guest',
       title: 'Intervention Library Unlocked',
       message: `Access granted for ${pin.assignedVideoIds.length} private clinical videos under PIN ${pin.code}.`,
       date: 'Just now',
       read: false,
       type: 'pin'
     };
-    setNotifications((prev) => [newNotif, ...prev]);
-
-    if (isSupabaseConfigured) {
-      dbService.createNotification(newNotif).catch(console.warn);
-    }
+    persistNotification(newNotif);
 
     return {
       success: true,
@@ -1281,13 +1418,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       read: false,
       type: 'pin'
     };
-    seenNotifIdsRef.current.add(pinNotif.id);
-    setNotifications((prev) => [pinNotif, ...prev.filter((n) => n.id !== pinNotif.id)]);
+    persistNotification(pinNotif);
 
     if (isSupabaseConfigured) {
       dbService.createPin(newPin).catch(console.warn);
-      dbService.createNotification(pinNotif).catch(() => {});
-      broadcastLiveEvent('notification_created', { notification: pinNotif });
     }
 
     return newPin;
@@ -1330,7 +1464,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       id: `notif-pat-${Date.now()}`,
       userId: newApt.patientId || newApt.patientEmail || newApt.id,
       title: 'Appointment Confirmed',
-      message: `Your ${newApt.service} (${newApt.type === 'offline' ? 'In-Clinic at Tak Mohalla Road' : 'Online Call'}) on ${newApt.date} at ${newApt.timeSlot} is confirmed with Yehya Hassan (ID: ${newApt.id}).`,
+      message: `Your ${newApt.service} (${newApt.type === 'offline' ? 'In-Clinic at Tak Mohalla Road' : 'Online Call'}) on ${newApt.date} at ${newApt.timeSlot} is confirmed with Yehya Hassan [${newApt.id}].`,
       date: 'Just now',
       read: false,
       type: 'appointment'
@@ -1348,17 +1482,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     seenNotifIdsRef.current.add(notif.id);
     seenNotifIdsRef.current.add(adminNotif.id);
-    setNotifications((prev) => [adminNotif, notif, ...prev]);
+    addPendingNotifId(notif.id);
+    addPendingNotifId(adminNotif.id);
+    setRawNotifications((prev) => [adminNotif, notif, ...prev]);
 
     // Persist synchronously to Supabase DB and broadcast live to Doctor/Admin immediately
     let cloudSynced = false;
     let syncError: string | undefined;
 
     if (isSupabaseConfigured) {
-      const [aptResult] = await Promise.all([
+      const [aptResult, patNotifRes, docNotifRes] = await Promise.all([
         dbService.createAppointmentDetailed(newApt),
-        dbService.createNotification(notif).catch(() => false),
-        dbService.createNotification(adminNotif).catch(() => false)
+        dbService.createNotificationDetailed(notif),
+        dbService.createNotificationDetailed(adminNotif)
       ]);
 
       cloudSynced = aptResult.success;
@@ -1372,8 +1508,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setAppointmentSyncError(aptResult.error);
       }
 
+      if (patNotifRes.success) removePendingNotifId(notif.id);
+      if (docNotifRes.success) removePendingNotifId(adminNotif.id);
+      if (!docNotifRes.success && docNotifRes.error) {
+        setNotificationSyncError(docNotifRes.error);
+      }
+
       broadcastLiveEvent('appointment_created', { appointment: newApt });
       broadcastLiveEvent('notification_created', { notification: adminNotif });
+      broadcastLiveEvent('notification_created', { notification: notif });
     }
 
     return {
@@ -1411,7 +1554,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         userId:
           targetApt.patientId && targetApt.patientId !== 'guest'
             ? targetApt.patientId
-            : targetApt.patientEmail || 'all',
+            : targetApt.patientEmail || targetApt.id,
         title: `Appointment ${statusLabel}`,
         message: `Yehya Hassan marked your ${targetApt.service} consultation on ${targetApt.date} (${targetApt.timeSlot}) [${targetApt.id}] as ${status.toUpperCase()}.`,
         date: 'Just now',
@@ -1419,13 +1562,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         type: 'appointment'
       };
 
-      seenNotifIdsRef.current.add(statusNotif.id);
-      setNotifications((prev) => [statusNotif, ...prev]);
-
-      if (isSupabaseConfigured) {
-        dbService.createNotification(statusNotif).catch(() => {});
-        broadcastLiveEvent('notification_created', { notification: statusNotif });
-      }
+      persistNotification(statusNotif);
     }
   };
 
@@ -1495,43 +1632,75 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // Notifications
-  const markNotificationAsRead = (id: string) => {
-    setNotifications((prev) =>
-      prev.map((n) => (n.id === id ? { ...n, read: true } : n))
-    );
+  // Notifications (per-viewer read/dismissed overlay so shared broadcasts stay intact for everyone else)
+  const readSet = new Set(readNotifIds);
+  const dismissedSet = new Set(dismissedNotifIds);
+  const notifications: SystemNotification[] = rawNotifications
+    .filter((n) => !dismissedSet.has(n.id))
+    .map((n) => (readSet.has(n.id) && !n.read ? { ...n, read: true } : n));
 
-    if (isSupabaseConfigured) {
-      dbService.markNotificationRead(id).catch(console.warn);
+  const markNotificationAsRead = (id: string) => {
+    const target = rawNotifications.find((n) => n.id === id);
+    setReadNotifIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+
+    if (target && target.userId !== 'all') {
+      setRawNotifications((prev) =>
+        prev.map((n) => (n.id === id ? { ...n, read: true } : n))
+      );
+      if (isSupabaseConfigured) {
+        dbService.markNotificationRead(id).catch(console.warn);
+      }
     }
   };
 
   const markAllNotificationsAsRead = (ids?: string[]) => {
-    const targetIds = ids && ids.length > 0 ? new Set(ids) : null;
-    const idsToUpdate: string[] = [];
+    const targetIds = ids && ids.length > 0 ? ids : notifications.map((n) => n.id);
+    if (targetIds.length === 0) return;
 
-    setNotifications((prev) =>
+    const targetSet = new Set(targetIds);
+    setReadNotifIds((prev) => Array.from(new Set([...prev, ...targetIds])));
+
+    const personalIdsToSync: string[] = [];
+    setRawNotifications((prev) =>
       prev.map((n) => {
-        if ((!targetIds || targetIds.has(n.id)) && !n.read) {
-          idsToUpdate.push(n.id);
+        if (targetSet.has(n.id) && n.userId !== 'all' && !n.read) {
+          personalIdsToSync.push(n.id);
           return { ...n, read: true };
         }
         return n;
       })
     );
 
-    if (isSupabaseConfigured && idsToUpdate.length > 0) {
-      dbService.markAllNotificationsRead(idsToUpdate).catch(console.warn);
+    if (isSupabaseConfigured && personalIdsToSync.length > 0) {
+      dbService.markAllNotificationsRead(personalIdsToSync).catch(console.warn);
     }
   };
 
   const clearNotifications = (ids?: string[]) => {
-    const toRemove = ids && ids.length > 0 ? ids : notifications.map((n) => n.id);
-    const removeSet = new Set(toRemove);
-    setNotifications((prev) => prev.filter((n) => !removeSet.has(n.id)));
+    const toClear = ids && ids.length > 0 ? ids : notifications.map((n) => n.id);
+    if (toClear.length === 0) return;
 
-    if (isSupabaseConfigured && toRemove.length > 0) {
-      dbService.deleteNotifications(toRemove).catch(console.warn);
+    const clearSet = new Set(toClear);
+    setDismissedNotifIds((prev) => Array.from(new Set([...prev, ...toClear])));
+
+    const personalIdsToDelete = rawNotifications
+      .filter((n) => clearSet.has(n.id) && n.userId !== 'all')
+      .map((n) => n.id);
+
+    if (personalIdsToDelete.length > 0) {
+      const delSet = new Set(personalIdsToDelete);
+      setRawNotifications((prev) => prev.filter((n) => !delSet.has(n.id)));
+      if (isSupabaseConfigured) {
+        dbService.deleteNotifications(personalIdsToDelete).catch(console.warn);
+      }
+    }
+  };
+
+  const deleteNotificationGlobal = (id: string) => {
+    setRawNotifications((prev) => prev.filter((n) => n.id !== id));
+    if (isSupabaseConfigured) {
+      dbService.deleteNotifications([id]).catch(console.warn);
+      broadcastLiveEvent('notification_deleted', { id });
     }
   };
 
@@ -1545,13 +1714,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       read: false,
       type: 'system'
     };
-    seenNotifIdsRef.current.add(notif.id);
-    setNotifications((prev) => [notif, ...prev]);
-
-    if (isSupabaseConfigured) {
-      dbService.createNotification(notif).catch(console.warn);
-      broadcastLiveEvent('notification_created', { notification: notif });
-    }
+    persistNotification(notif);
   };
 
   // Words & Moments Gallery
@@ -1626,11 +1789,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         addMoment,
         deleteMoment,
         notifications,
+        rawNotifications,
+        isVisibleNotification,
         markNotificationAsRead,
         markAllNotificationsAsRead,
         clearNotifications,
+        deleteNotificationGlobal,
         broadcastNotification,
         refreshNotifications: syncNotificationsFromCloud,
+        notificationSyncError,
         soundAlertsEnabled,
         setSoundAlertsEnabled,
         liveToast,

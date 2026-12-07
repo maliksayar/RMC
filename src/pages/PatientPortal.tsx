@@ -81,6 +81,7 @@ export const PatientPortal: React.FC = () => {
     localBookingIds,
     articles,
     notifications,
+    isVisibleNotification,
     markNotificationAsRead,
     markAllNotificationsAsRead,
     clearNotifications,
@@ -302,16 +303,7 @@ export const PatientPortal: React.FC = () => {
     return false;
   });
 
-  const patientNotifications = notifications.filter((n) => {
-    if (n.title === 'New Patient Booking' || n.userId === '32d5ebbd-476a-4199-b9fe-4c2410ffa230') {
-      return false;
-    }
-    if (n.userId === 'all' || n.userId === 'guest') return true;
-    if (currentUser?.id && n.userId === currentUser.id) return true;
-    if (normalizedUserEmail && n.userId?.toLowerCase() === normalizedUserEmail) return true;
-    if (localBookingIds.includes(n.userId) || localBookingIds.includes(n.id)) return true;
-    return false;
-  });
+  const patientNotifications = notifications.filter(isVisibleNotification);
 
   const unreadNotifCount = patientNotifications.filter((n) => !n.read).length;
 
