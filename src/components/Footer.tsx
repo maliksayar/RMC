@@ -12,10 +12,10 @@ export const Footer: React.FC = () => {
   const { setBookingModalOpen } = useApp();
 
   return (
-    <footer className="bg-neutral-950 text-neutral-300 pt-16 pb-12 border-t border-neutral-900">
+    <footer className="bg-neutral-950 text-neutral-300 pt-12 sm:pt-16 pb-10 sm:pb-12 border-t border-neutral-900">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         {/* Main Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-10 pb-12 border-b border-neutral-800/80">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-8 sm:gap-10 pb-10 sm:pb-12 border-b border-neutral-800/80">
           {/* Column 1: Brand Logo & Tagline */}
           <div className="lg:col-span-4 space-y-4">
             <div className="text-white">
@@ -141,12 +141,12 @@ export const Footer: React.FC = () => {
         </div>
 
         {/* Bottom Bar */}
-        <div className="pt-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-neutral-500 font-sans">
+        <div className="pt-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-neutral-500 font-sans text-center sm:text-left">
           <div>
             <span>© 2026 Reality Mind Clinic. All rights reserved.</span>
           </div>
 
-          <div className="flex items-center gap-2 text-neutral-400 text-[11px]">
+          <div className="flex flex-wrap items-center justify-center gap-2 text-neutral-400 text-[11px]">
             <Link to="/privacy" className="hover:text-white transition-colors">
               Privacy Policy
             </Link>

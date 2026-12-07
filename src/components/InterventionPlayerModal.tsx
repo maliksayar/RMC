@@ -6,9 +6,11 @@ import {
   RotateCcw,
   Volume2,
   VolumeX,
-  ShieldCheck
+  ShieldCheck,
+  ExternalLink
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { parseVideoSource, normalizeVideoUrl } from '../lib/videoUtils';
 
 export const InterventionPlayerModal: React.FC = () => {
   const { activeVideo, setActiveVideo, activeUnlockedPin } = useApp();
@@ -19,27 +21,30 @@ export const InterventionPlayerModal: React.FC = () => {
 
   if (!activeVideo) return null;
 
+  const parsedSource = parseVideoSource(activeVideo.videoUrl);
+  const externalUrl = normalizeVideoUrl(activeVideo.videoUrl);
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
       <div className="bg-white border border-neutral-300 w-full max-w-4xl rounded-lg shadow-2xl overflow-hidden relative max-h-[94vh] flex flex-col">
         {/* Header */}
-        <div className="p-4 sm:p-5 border-b border-neutral-200 flex items-center justify-between shrink-0 bg-neutral-900 text-white">
-          <div className="flex items-center gap-3">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
-            <div>
-              <div className="flex items-center gap-2">
+        <div className="p-3.5 sm:p-5 border-b border-neutral-200 flex items-center justify-between gap-2 shrink-0 bg-neutral-900 text-white">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0"></span>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
                 {activeVideo.category && (
                   <span className="text-[10px] uppercase font-mono tracking-widest bg-neutral-800 text-neutral-300 px-2 py-0.5 rounded">
                     {activeVideo.category}
                   </span>
                 )}
                 {activeVideo.typicallyAssignedFor && (
-                  <span className="text-[10px] text-neutral-400">
+                  <span className="text-[10px] text-neutral-400 truncate">
                     Target: {activeVideo.typicallyAssignedFor}
                   </span>
                 )}
               </div>
-              <h3 className="font-garamond text-xl sm:text-2xl font-bold text-white mt-0.5">
+              <h3 className="font-garamond text-lg sm:text-2xl font-bold text-white mt-0.5 leading-snug">
                 {activeVideo.title}
               </h3>
             </div>
@@ -48,34 +53,59 @@ export const InterventionPlayerModal: React.FC = () => {
           <button
             type="button"
             onClick={() => setActiveVideo(null)}
-            className="text-neutral-400 hover:text-white transition-colors p-1 cursor-pointer"
+            className="text-neutral-400 hover:text-white transition-colors p-1 cursor-pointer shrink-0"
           >
-            <X className="w-6 h-6" />
+            <X className="w-5 h-5 sm:w-6 sm:h-6" />
           </button>
         </div>
 
         {/* Modal Scrollable Body */}
-        <div className="p-4 sm:p-6 overflow-y-auto space-y-6">
+        <div className="p-3.5 sm:p-6 overflow-y-auto space-y-5 sm:space-y-6">
           <div className="space-y-4">
-            {activeVideo.videoUrl ? (
+            {activeVideo.videoUrl && parsedSource.kind !== 'none' ? (
               <div className="space-y-3">
                 <div className="relative aspect-video bg-black rounded-xl overflow-hidden shadow-2xl border border-neutral-800">
-                  <video
-                    src={activeVideo.videoUrl}
-                    controls
-                    autoPlay
-                    poster={activeVideo.thumbnailUrl}
-                    className="w-full h-full object-contain"
-                  >
-                    Your browser does not support the video tag.
-                  </video>
+                  {parsedSource.kind === 'iframe' ? (
+                    <iframe
+                      src={parsedSource.playUrl}
+                      title={activeVideo.title}
+                      className="w-full h-full border-0"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+                      allowFullScreen
+                    />
+                  ) : (
+                    <video
+                      src={parsedSource.playUrl}
+                      controls
+                      autoPlay
+                      poster={activeVideo.thumbnailUrl}
+                      className="w-full h-full object-contain"
+                    >
+                      Your browser does not support the video tag.
+                    </video>
+                  )}
                 </div>
-                <div className="flex items-center justify-between text-xs text-neutral-500 font-mono bg-neutral-50 p-3 rounded-lg border border-neutral-200">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-neutral-500 font-mono bg-neutral-50 p-3 rounded-lg border border-neutral-200">
                   <div className="flex items-center gap-1.5 text-emerald-700 font-semibold">
                     <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                    <span>Cloudinary Verified Clinical Stream</span>
+                    <span>{parsedSource.label} · Clinical Session</span>
                   </div>
-                  <span>PIN Access: {activeUnlockedPin?.code || 'Prescribed Session'}</span>
+                  <div className="flex items-center gap-3">
+                    <span>
+                      Access: {activeVideo.isRestricted === false ? 'Public Practice' : activeUnlockedPin?.code || 'Prescribed Session'}
+                    </span>
+                    {externalUrl && !externalUrl.startsWith('blob:') && (
+                      <a
+                        href={externalUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-neutral-700 hover:text-black underline"
+                      >
+                        <span>Open Link</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
                 </div>
               </div>
             ) : (
@@ -174,16 +204,16 @@ export const InterventionPlayerModal: React.FC = () => {
         </div>
 
         {/* Modal Footer */}
-        <div className="p-4 border-t border-neutral-200 bg-neutral-50 flex items-center justify-between text-xs text-neutral-600 shrink-0">
+        <div className="p-3.5 sm:p-4 border-t border-neutral-200 bg-neutral-50 flex flex-wrap items-center justify-between gap-2 text-xs text-neutral-600 shrink-0">
           <div className="flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-emerald-700" />
+            <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
             <span className="text-[11px]">Reality Mind Clinic Private Video Vault</span>
           </div>
 
           <button
             type="button"
             onClick={() => setActiveVideo(null)}
-            className="bg-black text-white px-4 py-2 rounded uppercase tracking-wider font-semibold text-xs hover:bg-neutral-800 transition-colors cursor-pointer"
+            className="w-full sm:w-auto bg-black text-white px-4 py-2 rounded uppercase tracking-wider font-semibold text-xs hover:bg-neutral-800 transition-colors cursor-pointer"
           >
             Close Session
           </button>

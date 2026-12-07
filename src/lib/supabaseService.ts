@@ -77,22 +77,25 @@ export const dbService = {
         .select('*')
         .order('created_at', { ascending: false });
 
-      if (error || !data) return null;
+      if (error || !data) {
+        if (error) console.error('Supabase getAppointments error:', error);
+        return null;
+      }
 
       return data.map((item) => ({
         id: item.id,
-        patientId: item.patient_id,
-        patientName: item.patient_name,
-        patientPhone: item.patient_phone,
-        patientEmail: item.patient_email,
-        service: item.service,
-        treatmentArea: item.treatment_area,
-        type: item.type,
-        date: item.date,
-        timeSlot: item.time_slot,
-        status: item.status,
-        notes: item.notes,
-        createdAt: item.created_at
+        patientId: item.patient_id || 'guest',
+        patientName: item.patient_name || 'Patient',
+        patientPhone: item.patient_phone || '',
+        patientEmail: item.patient_email || '',
+        service: item.service || 'Psychotherapy',
+        treatmentArea: item.treatment_area || undefined,
+        type: item.type || 'offline',
+        date: item.date || '',
+        timeSlot: item.time_slot || '',
+        status: item.status || 'confirmed',
+        notes: item.notes || '',
+        createdAt: item.created_at || new Date().toISOString()
       }));
     } catch (e) {
       console.warn('Supabase getAppointments error:', e);
@@ -103,23 +106,33 @@ export const dbService = {
   async createAppointment(apt: Appointment): Promise<boolean> {
     if (!isSupabaseConfigured) return false;
     try {
-      const { error } = await supabase.from('appointments').insert({
+      const payload = {
         id: apt.id,
-        patient_id: apt.patientId,
-        patient_name: apt.patientName,
-        patient_phone: apt.patientPhone,
-        patient_email: apt.patientEmail,
-        service: apt.service,
-        treatment_area: apt.treatmentArea || null,
-        type: apt.type,
+        patient_id: apt.patientId || 'guest',
+        patient_name: apt.patientName || 'Patient',
+        patient_phone: apt.patientPhone || '',
+        patient_email: apt.patientEmail || 'patient@realitymindclinic.com',
+        service: apt.service || 'Psychotherapy',
+        // Ensure NOT NULL schema constraint on treatment_area is always satisfied
+        treatment_area: apt.treatmentArea || apt.service || 'General Consultation',
+        type: apt.type || 'offline',
         date: apt.date,
         time_slot: apt.timeSlot,
-        status: apt.status,
-        notes: apt.notes,
-        created_at: apt.createdAt
-      });
+        status: apt.status || 'confirmed',
+        notes: apt.notes || '',
+        created_at: apt.createdAt || new Date().toISOString()
+      };
 
-      return !error;
+      const { error } = await supabase.from('appointments').insert(payload);
+
+      if (error) {
+        // 23505 = unique_violation (appointment already stored in Supabase)
+        if (error.code === '23505') return true;
+        console.error('Supabase createAppointment error:', error);
+        return false;
+      }
+
+      return true;
     } catch (e) {
       console.warn('Supabase createAppointment error:', e);
       return false;
@@ -134,6 +147,7 @@ export const dbService = {
         .update({ status })
         .eq('id', id);
 
+      if (error) console.error('Supabase updateAppointmentStatus error:', error);
       return !error;
     } catch (e) {
       console.warn('Supabase updateAppointmentStatus error:', e);
@@ -149,6 +163,7 @@ export const dbService = {
         .delete()
         .eq('id', id);
 
+      if (error) console.error('Supabase deleteAppointment error:', error);
       return !error;
     } catch (e) {
       console.warn('Supabase deleteAppointment error:', e);

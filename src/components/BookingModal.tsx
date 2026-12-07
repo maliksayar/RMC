@@ -1,20 +1,16 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Calendar,
-  Clock,
-  MapPin,
   Video,
   X,
   CheckCircle2,
-  Phone,
-  User,
-  Mail,
-  FileText,
+  MapPin,
   Sparkles,
-  ArrowRight
+  ArrowRight,
+  Loader2
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { ClinicService, TreatmentArea } from '../types';
+import { ClinicService } from '../types';
 import confetti from 'canvas-confetti';
 
 export const BookingModal: React.FC = () => {
@@ -22,7 +18,7 @@ export const BookingModal: React.FC = () => {
 
   const [step, setStep] = useState<'form' | 'success'>('form');
   const [appointmentType, setAppointmentType] = useState<'offline' | 'online'>('offline');
-  const [service, setService] = useState<ClinicService>('Psychotherapy');
+  const [service] = useState<ClinicService>('Psychotherapy');
   const [date, setDate] = useState(() => {
     const tomorrow = new Date();
     tomorrow.setDate(tomorrow.getDate() + 2);
@@ -33,7 +29,16 @@ export const BookingModal: React.FC = () => {
   const [phone, setPhone] = useState(currentUser?.phone || '');
   const [email, setEmail] = useState(currentUser?.email || '');
   const [notes, setNotes] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [bookedDetails, setBookedDetails] = useState<any>(null);
+
+  useEffect(() => {
+    if (bookingModalOpen && currentUser) {
+      setName((prev) => prev || currentUser.name || '');
+      setPhone((prev) => prev || currentUser.phone || '');
+      setEmail((prev) => prev || currentUser.email || '');
+    }
+  }, [currentUser, bookingModalOpen]);
 
   if (!bookingModalOpen) return null;
 
@@ -46,57 +51,64 @@ export const BookingModal: React.FC = () => {
     '05:00 PM - 05:45 PM'
   ];
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
 
-    if (!name || !phone) {
+    if (!name.trim() || !phone.trim()) {
       alert('Please provide your name and phone number.');
       return;
     }
 
-    const created = bookAppointment({
-      patientId: currentUser?.id || `pat-${Date.now()}`,
-      patientName: name,
-      patientPhone: phone,
-      patientEmail: email || 'patient@realitymind.com',
-      service,
-      type: appointmentType,
-      date,
-      timeSlot,
-      notes
-    });
+    setIsSubmitting(true);
+    try {
+      const created = await bookAppointment({
+        patientId: currentUser?.id || `pat-${Date.now()}`,
+        patientName: name.trim(),
+        patientPhone: phone.trim(),
+        patientEmail: email.trim() || 'patient@realitymind.com',
+        service,
+        type: appointmentType,
+        date,
+        timeSlot,
+        notes: notes.trim()
+      });
 
-    setBookedDetails(created);
-    setStep('success');
+      setBookedDetails(created);
+      setStep('success');
 
-    confetti({
-      particleCount: 50,
-      spread: 70,
-      origin: { y: 0.6 }
-    });
+      confetti({
+        particleCount: 50,
+        spread: 70,
+        origin: { y: 0.6 }
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handleClose = () => {
     setBookingModalOpen(false);
     setStep('form');
     setBookedDetails(null);
+    setNotes('');
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
       <div className="bg-white border border-neutral-300 w-full max-w-xl rounded-lg shadow-2xl overflow-hidden relative max-h-[92vh] flex flex-col">
         {/* Header */}
-        <div className="p-5 border-b border-neutral-200 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-full bg-neutral-100 border border-neutral-300 flex items-center justify-center text-neutral-900">
+        <div className="p-4 sm:p-5 border-b border-neutral-200 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-full bg-neutral-100 border border-neutral-300 flex items-center justify-center text-neutral-900 shrink-0">
               <Calendar className="w-4 h-4" />
             </div>
-            <div>
-              <h3 className="font-garamond text-xl font-bold text-neutral-950">
+            <div className="min-w-0">
+              <h3 className="font-garamond text-lg sm:text-xl font-bold text-neutral-950 truncate">
                 Book Psychological Consultation
               </h3>
-              <p className="text-[11px] text-neutral-500 font-sans">
-                Reality Mind Clinic · Tak Mohalla Road, Bijbehara & Online Telehealth
+              <p className="text-[11px] text-neutral-500 font-sans truncate">
+                Reality Mind Clinic · Tak Mohalla Road, Bijbehara & Online
               </p>
             </div>
           </div>
@@ -104,14 +116,14 @@ export const BookingModal: React.FC = () => {
           <button
             type="button"
             onClick={handleClose}
-            className="text-neutral-400 hover:text-black transition-colors p-1"
+            className="text-neutral-400 hover:text-black transition-colors p-1 shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Scrollable Body */}
-        <div className="p-6 overflow-y-auto space-y-5">
+        <div className="p-4 sm:p-6 overflow-y-auto space-y-5">
           {step === 'success' && bookedDetails ? (
             <div className="text-center py-6 space-y-5">
               <div className="w-16 h-16 bg-neutral-950 text-white rounded-full flex items-center justify-center mx-auto shadow-md">
@@ -176,7 +188,7 @@ export const BookingModal: React.FC = () => {
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-neutral-700 mb-1.5">
                   1. Consultation Setting
                 </label>
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
                   <button
                     type="button"
                     onClick={() => setAppointmentType('offline')}
@@ -302,10 +314,20 @@ export const BookingModal: React.FC = () => {
               <div className="pt-2">
                 <button
                   type="submit"
-                  className="w-full bg-black text-white py-3 rounded font-semibold text-xs uppercase tracking-widest hover:bg-neutral-800 transition-colors flex items-center justify-center gap-2 shadow-xs"
+                  disabled={isSubmitting}
+                  className="w-full bg-black text-white py-3 rounded font-semibold text-xs uppercase tracking-widest hover:bg-neutral-800 disabled:opacity-60 transition-colors flex items-center justify-center gap-2 shadow-xs cursor-pointer"
                 >
-                  <span>Confirm Appointment Booking</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
+                  {isSubmitting ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Confirming Booking...</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>Confirm Appointment Booking</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </>
+                  )}
                 </button>
               </div>
             </form>
@@ -313,7 +335,7 @@ export const BookingModal: React.FC = () => {
         </div>
 
         {/* Footer */}
-        <div className="bg-neutral-50 px-6 py-2.5 border-t border-neutral-100 flex items-center justify-between text-[11px] text-neutral-500 shrink-0">
+        <div className="bg-neutral-50 px-4 sm:px-6 py-2.5 border-t border-neutral-100 flex flex-col sm:flex-row items-center justify-between gap-1 text-[11px] text-neutral-500 shrink-0 text-center sm:text-left">
           <span>Need immediate assistance? Call 6005754205</span>
           <span>Confidential Clinical Practice</span>
         </div>

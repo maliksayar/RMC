@@ -12,13 +12,13 @@ export const ContactPage: React.FC = () => {
   const { setBookingModalOpen } = useApp();
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-16">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-10 sm:space-y-16">
       {/* Header */}
-      <div className="border-b border-neutral-200 pb-8 text-center max-w-3xl mx-auto space-y-3">
+      <div className="border-b border-neutral-200 pb-6 sm:pb-8 text-center max-w-3xl mx-auto space-y-3">
         <span className="text-[11px] uppercase font-mono tracking-widest text-neutral-400 font-bold">
           Section 12 · Reality Mind Clinic Details
         </span>
-        <h1 className="font-garamond text-4xl sm:text-5xl font-bold text-neutral-950">
+        <h1 className="font-garamond text-3xl sm:text-5xl font-bold text-neutral-950">
           Clinic Location & Consultations
         </h1>
         <p className="text-xs sm:text-base text-neutral-600 leading-relaxed font-sans">
@@ -28,9 +28,9 @@ export const ContactPage: React.FC = () => {
 
       {/* Official Physical Card Presentation */}
       <div className="max-w-4xl mx-auto">
-        <div className="border-2 border-neutral-900 bg-white p-8 sm:p-12 rounded-xl shadow-lg relative overflow-hidden">
+        <div className="border-2 border-neutral-900 bg-white p-4 sm:p-12 rounded-xl shadow-lg relative overflow-hidden">
           {/* Hairline double frame */}
-          <div className="border border-neutral-300 p-6 sm:p-10 rounded-sm">
+          <div className="border border-neutral-300 p-4 sm:p-10 rounded-sm">
             <div className="space-y-6 text-center sm:text-left">
               <ClinicLogo size="lg" showWordmark={true} showTagline={true} />
 

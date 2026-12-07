@@ -28,9 +28,9 @@ export const ServicesPage: React.FC = () => {
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-14 space-y-12 sm:space-y-16">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-14 space-y-10 sm:space-y-16">
       {/* 1. Header Section */}
-      <section className="border border-neutral-300 bg-white p-8 sm:p-12 rounded-xl shadow-xs text-center max-w-4xl mx-auto space-y-4">
+      <section className="border border-neutral-300 bg-white p-5 sm:p-12 rounded-xl shadow-xs text-center max-w-4xl mx-auto space-y-4">
         <span className="inline-block px-3 py-1 bg-neutral-100 text-neutral-800 rounded-full text-xs font-semibold uppercase tracking-wider font-mono">
           Services
         </span>
@@ -46,11 +46,11 @@ export const ServicesPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="pt-3 flex flex-wrap justify-center gap-3">
+        <div className="pt-3 flex flex-col sm:flex-row justify-center gap-3">
           <button
             type="button"
             onClick={() => setBookingModalOpen(true)}
-            className="bg-black text-white px-7 py-3 rounded text-xs font-semibold uppercase tracking-widest hover:bg-neutral-800 transition-all flex items-center gap-2 shadow-xs cursor-pointer"
+            className="w-full sm:w-auto justify-center bg-black text-white px-7 py-3 rounded text-xs font-semibold uppercase tracking-widest hover:bg-neutral-800 transition-all flex items-center gap-2 shadow-xs cursor-pointer"
           >
             <Calendar className="w-3.5 h-3.5" />
             <span>Book a Consultation</span>
@@ -59,7 +59,7 @@ export const ServicesPage: React.FC = () => {
             href="https://wa.me/916005754205"
             target="_blank"
             rel="noopener noreferrer"
-            className="border border-neutral-300 hover:border-black text-neutral-900 px-6 py-3 rounded text-xs font-semibold uppercase tracking-widest transition-colors flex items-center gap-1.5"
+            className="w-full sm:w-auto justify-center border border-neutral-300 hover:border-black text-neutral-900 px-6 py-3 rounded text-xs font-semibold uppercase tracking-widest transition-colors flex items-center gap-1.5"
           >
             <span>WhatsApp Enquiry</span>
           </a>
@@ -279,7 +279,7 @@ export const ServicesPage: React.FC = () => {
       </div>
 
       {/* 3. Online Psychological Consultation */}
-      <section className="border border-neutral-300 bg-white p-8 sm:p-10 rounded-xl shadow-xs">
+      <section className="border border-neutral-300 bg-white p-5 sm:p-10 rounded-xl shadow-xs">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
           <div className="lg:col-span-8 space-y-3">
             <div className="inline-flex items-center gap-2 text-xs font-mono text-neutral-500 uppercase tracking-wider">
@@ -321,7 +321,7 @@ export const ServicesPage: React.FC = () => {
       </section>
 
       {/* 4. Personalized Therapeutic Interventions & PIN Access */}
-      <section className="border border-neutral-900 bg-neutral-950 text-white p-8 sm:p-12 rounded-xl space-y-6">
+      <section className="border border-neutral-900 bg-neutral-950 text-white p-6 sm:p-12 rounded-xl space-y-6">
         <div className="max-w-3xl space-y-4">
           <div className="inline-flex items-center gap-2 text-xs font-mono text-neutral-400 uppercase tracking-wider">
             <KeyRound className="w-4 h-4 text-white" />

@@ -84,19 +84,19 @@ export const PinUnlockModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="bg-white border border-neutral-300 w-full max-w-md rounded-lg shadow-2xl overflow-hidden relative">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
+      <div className="bg-white border border-neutral-300 w-full max-w-md rounded-lg shadow-2xl overflow-hidden relative max-h-[92vh] flex flex-col">
         {/* Header */}
-        <div className="p-6 pb-4 border-b border-neutral-100 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-full bg-neutral-100 border border-neutral-300 flex items-center justify-center text-neutral-900">
+        <div className="p-4 sm:p-6 sm:pb-4 border-b border-neutral-100 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-full bg-neutral-100 border border-neutral-300 flex items-center justify-center text-neutral-900 shrink-0">
               <KeyRound className="w-4 h-4" />
             </div>
-            <div>
-              <h3 className="font-garamond text-xl font-bold text-neutral-950">
+            <div className="min-w-0">
+              <h3 className="font-garamond text-lg sm:text-xl font-bold text-neutral-950 truncate">
                 Patient Access PIN
               </h3>
-              <p className="text-[11px] text-neutral-500 font-sans">
+              <p className="text-[11px] text-neutral-500 font-sans truncate">
                 Unlock your tailored psychological intervention videos
               </p>
             </div>
@@ -105,14 +105,14 @@ export const PinUnlockModal: React.FC = () => {
           <button
             type="button"
             onClick={handleClose}
-            className="text-neutral-400 hover:text-black transition-colors p-1"
+            className="text-neutral-400 hover:text-black transition-colors p-1 shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Content */}
-        <div className="p-6 space-y-5">
+        <div className="p-4 sm:p-6 space-y-5 overflow-y-auto">
           {unlockedDetails ? (
             <div className="text-center py-4 space-y-4">
               <div className="w-14 h-14 bg-emerald-50 border border-emerald-200 text-emerald-700 rounded-full flex items-center justify-center mx-auto">
@@ -157,7 +157,7 @@ export const PinUnlockModal: React.FC = () => {
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-neutral-700 mb-1.5">
                   Enter 6-Character Access PIN
                 </label>
-                <div className="flex gap-2">
+                <div className="flex flex-col sm:flex-row gap-2">
                   <input
                     type="text"
                     value={pinCode}
@@ -167,12 +167,12 @@ export const PinUnlockModal: React.FC = () => {
                     }}
                     onKeyDown={(e) => e.key === 'Enter' && handleUnlock()}
                     placeholder="e.g. RMC-2026 or 123456"
-                    className="flex-1 uppercase font-mono tracking-widest px-3.5 py-2.5 text-sm border border-neutral-300 rounded focus:outline-hidden focus:border-black focus:ring-1 focus:ring-black bg-neutral-50/50"
+                    className="flex-1 min-w-0 uppercase font-mono tracking-widest px-3.5 py-2.5 text-sm border border-neutral-300 rounded focus:outline-hidden focus:border-black focus:ring-1 focus:ring-black bg-neutral-50/50"
                   />
                   <button
                     type="button"
                     onClick={() => handleUnlock()}
-                    className="bg-black text-white px-5 py-2.5 text-xs font-semibold uppercase tracking-wider rounded hover:bg-neutral-800 transition-colors flex items-center gap-1.5"
+                    className="bg-black text-white px-5 py-2.5 text-xs font-semibold uppercase tracking-wider rounded hover:bg-neutral-800 transition-colors flex items-center justify-center gap-1.5 shrink-0"
                   >
                     <Unlock className="w-3.5 h-3.5" />
                     <span>Unlock</span>
@@ -207,20 +207,20 @@ export const PinUnlockModal: React.FC = () => {
                       onClick={() => handleQuickFill(p.code)}
                       className="text-left p-2 rounded border border-neutral-200 hover:border-black hover:bg-neutral-50 transition-all flex items-center justify-between group text-xs"
                     >
-                      <div>
-                        <div className="flex items-center gap-2">
+                      <div className="min-w-0 flex-1 pr-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-mono font-bold text-neutral-900 group-hover:underline">
                             {p.code}
                           </span>
-                          <span className="text-[10px] text-neutral-500">
+                          <span className="text-[10px] text-neutral-500 truncate">
                             for {p.patientName}
                           </span>
                         </div>
-                        <p className="text-[10px] text-neutral-500 truncate max-w-[240px]">
+                        <p className="text-[10px] text-neutral-500 truncate">
                           {p.notes}
                         </p>
                       </div>
-                      <span className="text-[10px] bg-neutral-100 text-neutral-800 font-semibold px-2 py-0.5 rounded">
+                      <span className="text-[10px] bg-neutral-100 text-neutral-800 font-semibold px-2 py-0.5 rounded shrink-0">
                         {p.assignedVideoIds.length} Videos
                       </span>
                     </button>
@@ -232,7 +232,7 @@ export const PinUnlockModal: React.FC = () => {
         </div>
 
         {/* Footer */}
-        <div className="bg-neutral-50 px-6 py-3 border-t border-neutral-100 flex items-center justify-between text-[11px] text-neutral-500">
+        <div className="bg-neutral-50 px-4 sm:px-6 py-3 border-t border-neutral-100 flex flex-col sm:flex-row items-center justify-between gap-1 text-[11px] text-neutral-500 shrink-0 text-center sm:text-left">
           <span>Need your PIN? Contact 6005754205</span>
           <span className="font-mono">RMC Secure Auth</span>
         </div>

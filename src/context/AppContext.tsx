@@ -50,9 +50,10 @@ interface AppContextType {
 
   // Appointments
   appointments: Appointment[];
-  bookAppointment: (appointmentData: Omit<Appointment, 'id' | 'createdAt' | 'status'>) => Appointment;
+  bookAppointment: (appointmentData: Omit<Appointment, 'id' | 'createdAt' | 'status'>) => Promise<Appointment>;
   updateAppointmentStatus: (id: string, status: Appointment['status']) => void;
   deleteAppointment: (id: string) => void;
+  refreshAppointments: () => Promise<void>;
 
   // Articles
   articles: BlogArticle[];
@@ -123,6 +124,28 @@ const DUMMY_ARTICLE_IDS = new Set([
   'restoring-sleep-cbt-insomnia'
 ]);
 const DUMMY_PIN_IDS = new Set(['pin-1', 'pin-2', 'pin-3', 'pin-demo-1']);
+
+const PENDING_APT_KEY = 'rmc_pending_apt_ids';
+const APT_RESCUE_DONE_KEY = 'rmc_apt_rescue_v1';
+
+const getPendingAptIds = (): string[] => {
+  try {
+    const raw = localStorage.getItem(PENDING_APT_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+};
+
+const addPendingAptId = (id: string) => {
+  const next = Array.from(new Set([...getPendingAptIds(), id]));
+  localStorage.setItem(PENDING_APT_KEY, JSON.stringify(next));
+};
+
+const removePendingAptId = (id: string) => {
+  const next = getPendingAptIds().filter((x) => x !== id);
+  localStorage.setItem(PENDING_APT_KEY, JSON.stringify(next));
+};
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   // Current user & role (defaults to null if unauthenticated)
@@ -327,6 +350,70 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     localStorage.setItem('rmc_moments', JSON.stringify(moments));
   }, [moments]);
 
+  const syncAppointmentsFromCloud = async () => {
+    if (!isSupabaseConfigured) return;
+    try {
+      const dbAppointments = await dbService.getAppointments();
+      if (dbAppointments === null) return;
+
+      const cleanServer = dbAppointments.filter((a) => !DUMMY_APPOINTMENT_IDS.has(a.id));
+      const serverIdSet = new Set(cleanServer.map((a) => a.id));
+
+      // Rescue & sync any locally-stored bookings not yet uploaded to Supabase
+      const rescueDone = localStorage.getItem(APT_RESCUE_DONE_KEY) === 'true';
+      const pendingSet = new Set(getPendingAptIds());
+
+      let localAppointments: Appointment[] = [];
+      try {
+        const raw = localStorage.getItem('rmc_appointments');
+        if (raw) localAppointments = JSON.parse(raw);
+      } catch {}
+
+      const toSync = localAppointments.filter(
+        (a) =>
+          !serverIdSet.has(a.id) &&
+          !DUMMY_APPOINTMENT_IDS.has(a.id) &&
+          Boolean(a.patientName && a.date) &&
+          (pendingSet.has(a.id) || !rescueDone)
+      );
+
+      const syncedNow: Appointment[] = [];
+      const stillPending: Appointment[] = [];
+
+      await Promise.all(
+        toSync.map(async (apt) => {
+          const ok = await dbService.createAppointment(apt);
+          if (ok) {
+            removePendingAptId(apt.id);
+            syncedNow.push(apt);
+          } else {
+            addPendingAptId(apt.id);
+            stillPending.push(apt);
+          }
+        })
+      );
+
+      if (!rescueDone) {
+        localStorage.setItem(APT_RESCUE_DONE_KEY, 'true');
+      }
+
+      cleanServer.forEach((a) => {
+        if (pendingSet.has(a.id)) removePendingAptId(a.id);
+      });
+
+      const byId = new Map<string, Appointment>();
+      for (const a of [...syncedNow, ...stillPending, ...cleanServer]) {
+        byId.set(a.id, a);
+      }
+      const merged = Array.from(byId.values()).sort(
+        (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+      );
+      setAppointments(merged);
+    } catch (e) {
+      console.warn('Failed syncing appointments from Supabase:', e);
+    }
+  };
+
   // ==========================================
   // INITIALIZE SUPABASE SESSION & DATABASE SYNC
   // ==========================================
@@ -450,9 +537,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // 2. Fetch data from Supabase DB
     const loadSupabaseData = async () => {
       try {
-        const [dbInterventions, dbAppointments, dbPins, dbArticles, dbNotifications, dbMoments] = await Promise.all([
+        const [dbInterventions, , dbPins, dbArticles, dbNotifications, dbMoments] = await Promise.all([
           dbService.getInterventions(),
-          dbService.getAppointments(),
+          syncAppointmentsFromCloud(),
           dbService.getPins(),
           dbService.getArticles(),
           dbService.getNotifications(),
@@ -485,14 +572,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
           const merged = [...cleanInterventions, ...unsyncedLocal];
           setInterventions(merged);
-        }
-        if (dbAppointments !== null) {
-          const cleanAppointments = dbAppointments.filter((a) => !DUMMY_APPOINTMENT_IDS.has(a.id));
-          setAppointments((prev) => {
-            const serverIds = new Set(cleanAppointments.map((a) => a.id));
-            const localOnly = prev.filter((a) => !serverIds.has(a.id) && !DUMMY_APPOINTMENT_IDS.has(a.id));
-            return [...cleanAppointments, ...localOnly];
-          });
         }
         if (dbPins !== null) {
           const cleanPins = dbPins.filter((p) => !DUMMY_PIN_IDS.has(p.id));
@@ -559,7 +638,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
       .subscribe();
 
-    // 4. Realtime subscription: sync words & moments dynamically across all devices
+    // 4. Realtime subscription: sync appointments & notifications dynamically across all devices
+    const appointmentsChannel = supabase
+      .channel('public:appointments_sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'appointments' },
+        async () => {
+          await syncAppointmentsFromCloud();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'notifications' },
+        async () => {
+          const freshNotifs = await dbService.getNotifications();
+          if (freshNotifs && freshNotifs.length > 0) {
+            setNotifications(freshNotifs);
+          }
+        }
+      )
+      .subscribe();
+
+    // 5. Realtime subscription: sync words & moments dynamically across all devices
     const momentsChannel = supabase
       .channel('public:moments_sync')
       .on(
@@ -584,10 +685,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
       .subscribe();
 
+    // 6. Focus, visibility, online recovery & periodic sync so appointments always arrive even if Realtime publication is off
+    const handleSyncOnActive = () => {
+      if (document.visibilityState === 'visible') {
+        syncAppointmentsFromCloud();
+      }
+    };
+    window.addEventListener('focus', handleSyncOnActive);
+    window.addEventListener('online', handleSyncOnActive);
+    document.addEventListener('visibilitychange', handleSyncOnActive);
+
+    const pollInterval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        syncAppointmentsFromCloud();
+      }
+    }, 15000);
+
     return () => {
       authListener?.subscription?.unsubscribe();
       supabase.removeChannel(channel);
+      supabase.removeChannel(appointmentsChannel);
       supabase.removeChannel(momentsChannel);
+      window.removeEventListener('focus', handleSyncOnActive);
+      window.removeEventListener('online', handleSyncOnActive);
+      document.removeEventListener('visibilitychange', handleSyncOnActive);
+      window.clearInterval(pollInterval);
     };
   }, []);
 
@@ -862,16 +984,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   // Book appointment
-  const bookAppointment = (
+  const bookAppointment = async (
     appointmentData: Omit<Appointment, 'id' | 'createdAt' | 'status'>
-  ): Appointment => {
+  ): Promise<Appointment> => {
+    const uniqueDigits = `${Date.now().toString().slice(-4)}${Math.floor(10 + Math.random() * 89)}`;
     const newApt: Appointment = {
       ...appointmentData,
-      id: `APT-${Math.floor(1000 + Math.random() * 9000)}`,
+      id: `APT-${uniqueDigits}`,
       createdAt: new Date().toISOString(),
       status: 'confirmed'
     };
 
+    addPendingAptId(newApt.id);
     setAppointments((prev) => [newApt, ...prev]);
 
     // Send notification to patient & doctor
@@ -897,11 +1021,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     setNotifications((prev) => [adminNotif, notif, ...prev]);
 
-    // Sync to Supabase DB
+    // Persist synchronously to Supabase DB so Doctor/Admin sees it across all devices immediately
     if (isSupabaseConfigured) {
-      dbService.createAppointment(newApt).catch(console.warn);
-      dbService.createNotification(notif).catch(console.warn);
-      dbService.createNotification(adminNotif).catch(console.warn);
+      const [aptSaved] = await Promise.all([
+        dbService.createAppointment(newApt),
+        dbService.createNotification(notif).catch(() => false),
+        dbService.createNotification(adminNotif).catch(() => false)
+      ]);
+
+      if (aptSaved) {
+        removePendingAptId(newApt.id);
+      }
     }
 
     return newApt;
@@ -918,6 +1048,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteAppointment = (id: string) => {
+    removePendingAptId(id);
     setAppointments((prev) => prev.filter((apt) => apt.id !== id));
     if (isSupabaseConfigured) {
       dbService.deleteAppointment(id).catch(console.warn);
@@ -1071,6 +1202,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         bookAppointment,
         updateAppointmentStatus,
         deleteAppointment,
+        refreshAppointments: syncAppointmentsFromCloud,
         articles,
         publishArticle,
         deleteArticle,

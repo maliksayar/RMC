@@ -36,11 +36,14 @@ import {
   Cloud,
   UploadCloud,
   X,
+  RefreshCw,
   User as UserIcon
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { Appointment, AccessPin, InterventionVideo, BlogArticle, ClinicService, TreatmentArea } from '../types';
 import { cloudinaryService, isCloudinaryConfigured } from '../lib/cloudinaryService';
+import { parseVideoSource, isValidVideoUrl, DEFAULT_VIDEO_THUMBNAIL } from '../lib/videoUtils';
+import { VideoSourceSelector } from '../components/VideoSourceSelector';
 
 export const AdminDashboard: React.FC = () => {
   const {
@@ -51,6 +54,7 @@ export const AdminDashboard: React.FC = () => {
     updateAppointmentStatus,
     bookAppointment,
     deleteAppointment,
+    refreshAppointments,
     pins,
     generatePin,
     revokePin,
@@ -103,8 +107,24 @@ export const AdminDashboard: React.FC = () => {
   // Search & Filter States
   const [aptFilter, setAptFilter] = useState<'all' | 'confirmed' | 'pending' | 'completed' | 'cancelled'>('all');
   const [aptSearch, setAptSearch] = useState('');
+  const [isSyncingApts, setIsSyncingApts] = useState(false);
   const [videoFilter, setVideoFilter] = useState<string>('all');
   const [videoSearch, setVideoSearch] = useState('');
+
+  const handleRefreshAppointments = async () => {
+    setIsSyncingApts(true);
+    try {
+      await refreshAppointments();
+    } finally {
+      setIsSyncingApts(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'overview' || activeTab === 'appointments') {
+      refreshAppointments();
+    }
+  }, [activeTab]);
 
   // PIN Generation state
   const [newPatientName, setNewPatientName] = useState('');
@@ -120,17 +140,13 @@ export const AdminDashboard: React.FC = () => {
   const [newVideoDuration, setNewVideoDuration] = useState('15 mins');
   const [newVideoDesc, setNewVideoDesc] = useState('');
   const [newVideoIsRestricted, setNewVideoIsRestricted] = useState(true);
-  const [newVideoInteractiveType, setNewVideoInteractiveType] = useState<string>('breathing');
+  const [newVideoInteractiveType] = useState<string>('breathing');
 
-  // Cloudinary Direct Video Upload States
-  const [videoFile, setVideoFile] = useState<File | null>(null);
-  const [videoUploadProgress, setVideoUploadProgress] = useState<number>(0);
+  // Video Source State (Cloudinary Upload or External Video Link)
   const [isUploadingVideo, setIsUploadingVideo] = useState<boolean>(false);
-  const [uploadedVideoUrl, setUploadedVideoUrl] = useState<string>('');
-  const [uploadedThumbnailUrl, setUploadedThumbnailUrl] = useState<string>('');
+  const [selectedVideoUrl, setSelectedVideoUrl] = useState<string>('');
+  const [selectedVideoThumbnail, setSelectedVideoThumbnail] = useState<string>('');
   const [videoUploadError, setVideoUploadError] = useState<string>('');
-  const [manualVideoUrl, setManualVideoUrl] = useState<string>('');
-  const [showManualUrlInput, setShowManualUrlInput] = useState<boolean>(false);
 
   // New Article State
   const [showAddArticleModal, setShowAddArticleModal] = useState(false);
@@ -208,71 +224,36 @@ export const AdminDashboard: React.FC = () => {
     setNewVideoTitle('');
     setNewVideoDesc('');
     setNewVideoDuration('15 mins');
-    setVideoFile(null);
-    setVideoUploadProgress(0);
     setIsUploadingVideo(false);
-    setUploadedVideoUrl('');
-    setUploadedThumbnailUrl('');
+    setSelectedVideoUrl('');
+    setSelectedVideoThumbnail('');
     setVideoUploadError('');
-    setManualVideoUrl('');
-    setShowManualUrlInput(false);
-  };
-
-  const handleVideoFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    setVideoFile(file);
-    setVideoUploadError('');
-    setIsUploadingVideo(true);
-    setVideoUploadProgress(0);
-
-    try {
-      const result = await cloudinaryService.uploadVideo(file, (percent) => {
-        setVideoUploadProgress(percent);
-      });
-
-      setUploadedVideoUrl(result.secureUrl);
-      if (result.thumbnailUrl) {
-        setUploadedThumbnailUrl(result.thumbnailUrl);
-      }
-      if (result.duration) {
-        setNewVideoDuration(result.duration);
-      }
-      // If title is currently empty, prefill cleanly from the video filename
-      if (!newVideoTitle.trim()) {
-        const cleanName = file.name
-          .replace(/\.[^/.]+$/, '')
-          .replace(/[-_]/g, ' ')
-          .trim();
-        setNewVideoTitle(cleanName.charAt(0).toUpperCase() + cleanName.slice(1));
-      }
-    } catch (err: any) {
-      console.error('Cloudinary upload error:', err);
-      setVideoUploadError(err?.message || 'Failed to upload video to Cloudinary.');
-    } finally {
-      setIsUploadingVideo(false);
-    }
   };
 
   const handleAddVideo = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newVideoTitle) return;
+    if (!newVideoTitle.trim()) return;
 
-    const finalVideoUrl = uploadedVideoUrl || manualVideoUrl.trim() || undefined;
+    if (!isValidVideoUrl(selectedVideoUrl)) {
+      setVideoUploadError('Please upload a video file or paste a valid video link.');
+      return;
+    }
+
+    const parsedSource = parseVideoSource(selectedVideoUrl);
     const finalThumbnail =
-      uploadedThumbnailUrl ||
-      'https://images.unsplash.com/photo-1506126613408-eca07ce68773?auto=format&fit=crop&w=800&q=80';
+      selectedVideoThumbnail ||
+      parsedSource.thumbnailUrl ||
+      DEFAULT_VIDEO_THUMBNAIL;
 
     addIntervention({
-      title: newVideoTitle,
+      title: newVideoTitle.trim(),
       duration: newVideoDuration || '15 mins',
       isRestricted: newVideoIsRestricted,
       description: newVideoDesc || 'Tailored clinical guidance video recorded at Reality Mind Clinic.',
       category: 'Clinical Guidance',
-      tags: ['Clinical Guidance', 'Bijbehara', finalVideoUrl ? 'Cloudinary Stream' : 'Interactive'],
-      type: finalVideoUrl ? 'video' : 'interactive',
-      videoUrl: finalVideoUrl,
+      tags: ['Clinical Guidance', 'Bijbehara', parsedSource.label],
+      type: 'video',
+      videoUrl: selectedVideoUrl,
       interactiveType: newVideoInteractiveType as any,
       thumbnailUrl: finalThumbnail,
       keySteps: [
@@ -380,14 +361,14 @@ export const AdminDashboard: React.FC = () => {
     resetMomentForm();
   };
 
-  const handleAddAppointment = (e: React.FormEvent) => {
+  const handleAddAppointment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newAptName || !newAptPhone) {
       alert('Please provide patient name and contact phone.');
       return;
     }
 
-    bookAppointment({
+    await bookAppointment({
       patientId: `pat-${Date.now()}`,
       patientName: newAptName,
       patientPhone: newAptPhone,
@@ -422,12 +403,14 @@ export const AdminDashboard: React.FC = () => {
   // Filtered Appointments
   const filteredAppointments = appointments.filter((apt) => {
     const matchesFilter = aptFilter === 'all' || apt.status === aptFilter;
+    const q = aptSearch.toLowerCase();
     const matchesSearch =
       aptSearch === '' ||
-      apt.patientName.toLowerCase().includes(aptSearch.toLowerCase()) ||
-      apt.patientPhone.includes(aptSearch) ||
-      apt.service.toLowerCase().includes(aptSearch.toLowerCase()) ||
-      (apt.treatmentArea || '').toLowerCase().includes(aptSearch.toLowerCase());
+      (apt.patientName || '').toLowerCase().includes(q) ||
+      (apt.patientPhone || '').includes(aptSearch) ||
+      (apt.patientEmail || '').toLowerCase().includes(q) ||
+      (apt.service || '').toLowerCase().includes(q) ||
+      (apt.treatmentArea || '').toLowerCase().includes(q);
     return matchesFilter && matchesSearch;
   });
 
@@ -442,19 +425,19 @@ export const AdminDashboard: React.FC = () => {
   });
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6 sm:space-y-8">
       {/* Top Professional Admin Banner */}
-      <div className="bg-[#121212] text-white p-6 sm:p-8 rounded-2xl shadow-md border border-neutral-800 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
-        <div className="flex items-center gap-4">
-          <div className="w-14 h-14 rounded-xl bg-white/10 border border-white/20 text-white flex items-center justify-center shrink-0">
-            <ShieldCheck className="w-8 h-8 text-white" />
+      <div className="bg-[#121212] text-white p-4 sm:p-8 rounded-2xl shadow-md border border-neutral-800 flex flex-col md:flex-row items-start md:items-center justify-between gap-5 sm:gap-6">
+        <div className="flex items-start sm:items-center gap-3.5 sm:gap-4 min-w-0 w-full">
+          <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl bg-white/10 border border-white/20 text-white flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-6 h-6 sm:w-8 sm:h-8 text-white" />
           </div>
-          <div>
-            <div className="flex items-center gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-[10px] font-mono uppercase bg-white text-black px-2 py-0.5 rounded font-bold">
                 Doctor Admin Panel
               </span>
-              <span className="text-[10px] text-neutral-400">
+              <span className="text-[10px] text-neutral-400 wrap-break-word">
                 Reality Mind Clinic · Tak Mohalla Road, Bijbehara
               </span>
               {isSupabaseLive ? (
@@ -477,14 +460,14 @@ export const AdminDashboard: React.FC = () => {
         </div>
 
         {/* Quick Top Actions */}
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto">
           <button
             type="button"
             onClick={() => {
               setActiveTab('pins');
               window.scrollTo({ top: 350, behavior: 'smooth' });
             }}
-            className="px-3.5 py-2 bg-white text-black text-xs font-semibold uppercase tracking-wider rounded-lg hover:bg-neutral-200 transition-colors flex items-center gap-1.5 shadow-xs"
+            className="flex-1 sm:flex-none justify-center px-3.5 py-2 bg-white text-black text-xs font-semibold uppercase tracking-wider rounded-lg hover:bg-neutral-200 transition-colors flex items-center gap-1.5 shadow-xs whitespace-nowrap"
           >
             <KeyRound className="w-3.5 h-3.5" />
             <span>Prescribe PIN</span>
@@ -493,7 +476,7 @@ export const AdminDashboard: React.FC = () => {
           <button
             type="button"
             onClick={() => setShowAddAptModal(true)}
-            className="px-3.5 py-2 bg-neutral-800 border border-neutral-700 text-white text-xs font-semibold uppercase tracking-wider rounded-lg hover:bg-neutral-700 transition-colors flex items-center gap-1.5"
+            className="flex-1 sm:flex-none justify-center px-3.5 py-2 bg-neutral-800 border border-neutral-700 text-white text-xs font-semibold uppercase tracking-wider rounded-lg hover:bg-neutral-700 transition-colors flex items-center gap-1.5 whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>New Appointment</span>
@@ -502,7 +485,7 @@ export const AdminDashboard: React.FC = () => {
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex items-center gap-2 overflow-x-auto border-b border-neutral-200 pb-2">
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0 border-b border-neutral-200 pb-2">
         {[
           { id: 'overview', label: 'Overview', icon: Activity, count: null },
           { id: 'appointments', label: 'Appointments', icon: Calendar, count: appointments.length },
@@ -520,7 +503,7 @@ export const AdminDashboard: React.FC = () => {
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id as any)}
-              className={`px-4 py-2.5 rounded-lg text-xs font-semibold flex items-center gap-2 whitespace-nowrap transition-all ${
+              className={`shrink-0 px-3 sm:px-4 py-2 sm:py-2.5 rounded-lg text-xs font-semibold flex items-center gap-2 whitespace-nowrap transition-all ${
                 active
                   ? 'bg-neutral-950 text-white shadow-xs'
                   : 'bg-white text-neutral-600 hover:text-black hover:bg-neutral-100 border border-neutral-200'
@@ -718,7 +701,12 @@ export const AdminDashboard: React.FC = () => {
               </div>
 
               <div className="space-y-3">
-                {appointments.slice(0, 4).map((apt) => (
+                {appointments.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-neutral-400 border border-dashed border-neutral-200 rounded-lg">
+                    No patient bookings yet. Bookings made by patients online or in-clinic will appear here automatically.
+                  </div>
+                ) : (
+                  appointments.slice(0, 4).map((apt) => (
                   <div
                     key={apt.id}
                     className="p-3.5 rounded-lg border border-neutral-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 hover:border-neutral-400 transition-colors"
@@ -750,7 +738,7 @@ export const AdminDashboard: React.FC = () => {
 
                     <div className="flex items-center gap-1.5 shrink-0">
                       <a
-                        href={`https://wa.me/${apt.patientPhone.replace(/\D/g, '')}?text=Hello%20${encodeURIComponent(apt.patientName)},%20this%20is%20Yehya%20Hassan%20from%20Reality%20Mind%20Clinic%20regarding%20your%20consultation.`}
+                        href={`https://wa.me/${(apt.patientPhone || '').replace(/\D/g, '')}?text=Hello%20${encodeURIComponent(apt.patientName)},%20this%20is%20Yehya%20Hassan%20from%20Reality%20Mind%20Clinic%20regarding%20your%20consultation.`}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="p-1.5 rounded-md border border-emerald-300 text-emerald-700 hover:bg-emerald-50 transition-colors"
@@ -759,7 +747,7 @@ export const AdminDashboard: React.FC = () => {
                         <MessageCircle className="w-3.5 h-3.5" />
                       </a>
                       <a
-                        href={`tel:${apt.patientPhone}`}
+                        href={`tel:${apt.patientPhone || ''}`}
                         className="p-1.5 rounded-md border border-neutral-300 text-neutral-700 hover:bg-neutral-100 transition-colors"
                         title="Call Patient"
                       >
@@ -774,7 +762,8 @@ export const AdminDashboard: React.FC = () => {
                       </button>
                     </div>
                   </div>
-                ))}
+                  ))
+                )}
               </div>
             </div>
           </div>
@@ -786,7 +775,7 @@ export const AdminDashboard: React.FC = () => {
       {/* ========================================================================= */}
       {activeTab === 'appointments' && (
         <div className="space-y-6">
-          <div className="bg-white p-6 rounded-xl border border-neutral-200 shadow-xs space-y-4">
+          <div className="bg-white p-4 sm:p-6 rounded-xl border border-neutral-200 shadow-xs space-y-4">
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
               <div>
                 <h2 className="font-serif text-xl font-bold text-neutral-950">
@@ -797,25 +786,37 @@ export const AdminDashboard: React.FC = () => {
                 </p>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setShowAddAptModal(true)}
-                className="px-4 py-2 bg-neutral-950 text-white text-xs font-semibold uppercase tracking-wider rounded-lg hover:bg-neutral-800 flex items-center gap-1.5 shadow-xs"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add In-Clinic Booking</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                <button
+                  type="button"
+                  onClick={handleRefreshAppointments}
+                  disabled={isSyncingApts}
+                  className="px-3.5 py-2 border border-neutral-300 text-neutral-800 bg-white hover:border-black text-xs font-semibold uppercase tracking-wider rounded-lg flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 flex-1 sm:flex-none whitespace-nowrap"
+                  title="Sync latest patient bookings from cloud"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingApts ? 'animate-spin' : ''}`} />
+                  <span>{isSyncingApts ? 'Syncing...' : 'Refresh'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAddAptModal(true)}
+                  className="px-4 py-2 bg-neutral-950 text-white text-xs font-semibold uppercase tracking-wider rounded-lg hover:bg-neutral-800 flex items-center justify-center gap-1.5 shadow-xs flex-1 sm:flex-none whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add In-Clinic Booking</span>
+                </button>
+              </div>
             </div>
 
             {/* Filter and Search Bar */}
             <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
-              <div className="flex items-center gap-1 bg-neutral-100 p-1 rounded-lg w-full sm:w-auto">
+              <div className="flex items-center gap-1 bg-neutral-100 p-1 rounded-lg w-full sm:w-auto overflow-x-auto no-scrollbar">
                 {(['all', 'confirmed', 'pending', 'completed', 'cancelled'] as const).map((st) => (
                   <button
                     key={st}
                     type="button"
                     onClick={() => setAptFilter(st)}
-                    className={`px-3 py-1 text-[11px] font-semibold rounded-md capitalize transition-colors ${
+                    className={`px-3 py-1.5 sm:py-1 text-[11px] font-semibold rounded-md capitalize transition-colors whitespace-nowrap shrink-0 ${
                       aptFilter === st ? 'bg-white text-black shadow-xs' : 'text-neutral-600 hover:text-black'
                     }`}
                   >
@@ -840,7 +841,7 @@ export const AdminDashboard: React.FC = () => {
           {/* Appointments Table / List */}
           <div className="bg-white rounded-xl border border-neutral-200 shadow-xs overflow-hidden">
             {filteredAppointments.length === 0 ? (
-              <div className="p-12 text-center text-neutral-400 text-xs">
+              <div className="p-8 sm:p-12 text-center text-neutral-400 text-xs">
                 No appointments found matching current filter or search criteria.
               </div>
             ) : (
@@ -848,7 +849,7 @@ export const AdminDashboard: React.FC = () => {
                 {filteredAppointments.map((apt) => (
                   <div
                     key={apt.id}
-                    className="p-5 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 hover:bg-neutral-50 transition-colors"
+                    className="p-4 sm:p-5 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 hover:bg-neutral-50 transition-colors"
                   >
                     <div className="space-y-1 max-w-xl">
                       <div className="flex items-center gap-2.5 flex-wrap">
@@ -896,7 +897,7 @@ export const AdminDashboard: React.FC = () => {
                     {/* Actions */}
                     <div className="flex items-center gap-2 flex-wrap shrink-0">
                       <a
-                        href={`https://wa.me/${apt.patientPhone.replace(/\D/g, '')}?text=Hello%20${encodeURIComponent(apt.patientName)},%20this%20is%20Yehya%20Hassan%20from%20Reality%20Mind%20Clinic.`}
+                        href={`https://wa.me/${(apt.patientPhone || '').replace(/\D/g, '')}?text=Hello%20${encodeURIComponent(apt.patientName)},%20this%20is%20Yehya%20Hassan%20from%20Reality%20Mind%20Clinic.`}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="px-3 py-1.5 rounded-lg border border-emerald-300 text-emerald-800 hover:bg-emerald-50 text-xs font-semibold flex items-center gap-1.5 transition-colors"
@@ -1219,7 +1220,7 @@ export const AdminDashboard: React.FC = () => {
         <div className="space-y-6">
           {/* Cloudinary Integration Status Bar */}
           <div className="p-4 rounded-xl border border-neutral-200 bg-white shadow-xs flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
+            <div className="flex items-start sm:items-center gap-3 min-w-0 w-full">
               <div
                 className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${
                   isCloudinaryConfigured
@@ -1229,13 +1230,13 @@ export const AdminDashboard: React.FC = () => {
               >
                 <Cloud className="w-5 h-5" />
               </div>
-              <div>
-                <div className="flex items-center gap-2">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="font-serif text-sm font-bold text-neutral-900">
                     Cloudinary Clinical Video Storage
                   </span>
                   <span
-                    className={`text-[9px] font-mono uppercase px-2 py-0.5 rounded font-bold ${
+                    className={`text-[9px] font-mono uppercase px-2 py-0.5 rounded font-bold shrink-0 ${
                       isCloudinaryConfigured
                         ? 'bg-emerald-100 text-emerald-800'
                         : 'bg-amber-100 text-amber-800'
@@ -1244,7 +1245,7 @@ export const AdminDashboard: React.FC = () => {
                     {isCloudinaryConfigured ? 'Live Connected' : 'Local Preview Mode'}
                   </span>
                 </div>
-                <p className="text-xs text-neutral-500 mt-0.5">
+                <p className="text-xs text-neutral-500 mt-0.5 wrap-break-word">
                   {isCloudinaryConfigured
                     ? `Cloud: ${cloudinaryService.cloudName} · Preset: ${cloudinaryService.uploadPreset} · Folder: rmc_clinical_videos`
                     : 'Add VITE_CLOUDINARY_CLOUD_NAME and VITE_CLOUDINARY_UPLOAD_PRESET in .env to stream production uploads.'}
@@ -1255,7 +1256,7 @@ export const AdminDashboard: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowAddVideoModal(true)}
-              className="px-4 py-2 bg-neutral-950 text-white text-xs font-semibold uppercase tracking-wider rounded-lg hover:bg-neutral-800 flex items-center gap-1.5 shadow-xs shrink-0"
+              className="w-full md:w-auto justify-center px-4 py-2.5 md:py-2 bg-neutral-950 text-white text-xs font-semibold uppercase tracking-wider rounded-lg hover:bg-neutral-800 flex items-center gap-1.5 shadow-xs shrink-0"
             >
               <UploadCloud className="w-3.5 h-3.5" />
               <span>Upload Video / Intervention</span>
@@ -1347,7 +1348,7 @@ export const AdminDashboard: React.FC = () => {
                         )}
                         {video.videoUrl && (
                           <span className="text-[10px] font-mono uppercase bg-blue-600 text-white px-2 py-0.5 rounded font-bold flex items-center gap-1">
-                            <Film className="w-2.5 h-2.5" /> Cloudinary Stream
+                            <Film className="w-2.5 h-2.5" /> {parseVideoSource(video.videoUrl).label}
                           </span>
                         )}
                       </div>
@@ -1356,12 +1357,12 @@ export const AdminDashboard: React.FC = () => {
                         {video.duration}
                       </span>
 
-                      {/* Quick Preview Hover Button */}
-                      <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                      {/* Quick Preview Hover / Touch Button */}
+                      <div className="absolute inset-0 bg-black/25 sm:bg-black/40 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity flex items-center justify-center">
                         <button
                           type="button"
                           onClick={() => setActiveVideo(video)}
-                          className="px-4 py-2 bg-white text-black text-xs font-bold rounded-full shadow-lg flex items-center gap-1.5 hover:scale-105 transition-transform"
+                          className="px-3.5 py-1.5 sm:px-4 sm:py-2 bg-white text-black text-xs font-bold rounded-full shadow-lg flex items-center gap-1.5 hover:scale-105 transition-transform"
                         >
                           <Play className="w-3.5 h-3.5 fill-black" />
                           <span>Preview Session</span>
@@ -1384,8 +1385,8 @@ export const AdminDashboard: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="p-4 pt-0 border-t border-neutral-100 flex items-center justify-between">
-                    <span className="text-[10px] text-neutral-400 font-mono">
+                  <div className="p-4 pt-3 border-t border-neutral-100 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10px] text-neutral-400 font-mono truncate max-w-[140px] sm:max-w-[180px]">
                       ID: {video.id}
                     </span>
                     <div className="flex items-center gap-2">
@@ -1796,12 +1797,12 @@ export const AdminDashboard: React.FC = () => {
               />
             </div>
 
-            <div className="p-3 bg-neutral-50 rounded-xl border border-neutral-200 text-neutral-600 space-y-1">
-              <div className="flex items-center justify-between text-[11px]">
+            <div className="p-3 bg-neutral-50 rounded-xl border border-neutral-200 text-neutral-600 space-y-1.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-0.5 text-[11px]">
                 <span>Admin Authority:</span>
                 <span className="font-bold text-neutral-900">Yehya Hassan (Full Administrative Rights)</span>
               </div>
-              <div className="flex items-center justify-between text-[11px]">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-0.5 text-[11px]">
                 <span>Portal Permissions:</span>
                 <span className="text-emerald-700 font-semibold">✓ Appointments, Videos, PINs, Articles & Patient View</span>
               </div>
@@ -1821,23 +1822,23 @@ export const AdminDashboard: React.FC = () => {
       {/* MODAL: ADD IN-CLINIC APPOINTMENT */}
       {/* ========================================================================= */}
       {showAddAptModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl max-w-lg w-full border border-neutral-200 shadow-2xl p-6 space-y-4 animate-in fade-in">
-            <div className="flex items-center justify-between border-b border-neutral-200 pb-3">
-              <h3 className="font-serif text-lg font-bold text-neutral-950">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-lg w-full border border-neutral-200 shadow-2xl p-4 sm:p-6 space-y-4 animate-in fade-in max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between gap-2 border-b border-neutral-200 pb-3">
+              <h3 className="font-serif text-base sm:text-lg font-bold text-neutral-950">
                 Book Consultation (Doctor Manual Entry)
               </h3>
               <button
                 type="button"
                 onClick={() => setShowAddAptModal(false)}
-                className="text-neutral-400 hover:text-black"
+                className="text-neutral-400 hover:text-black shrink-0"
               >
                 <XCircle className="w-5 h-5" />
               </button>
             </div>
 
             <form onSubmit={handleAddAppointment} className="space-y-3">
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-bold uppercase text-neutral-700 mb-1">
                     Patient Name *
@@ -1866,7 +1867,7 @@ export const AdminDashboard: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-bold uppercase text-neutral-700 mb-1">
                     Service
@@ -1900,7 +1901,7 @@ export const AdminDashboard: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-2">
                 <div>
                   <label className="block text-[11px] font-bold uppercase text-neutral-700 mb-1">
                     Type
@@ -1908,7 +1909,7 @@ export const AdminDashboard: React.FC = () => {
                   <select
                     value={newAptType}
                     onChange={(e) => setNewAptType(e.target.value as any)}
-                    className="w-full px-2 py-2 border border-neutral-300 rounded-lg text-xs"
+                    className="w-full px-2.5 sm:px-2 py-2 border border-neutral-300 rounded-lg text-xs"
                   >
                     <option value="offline">In-Clinic</option>
                     <option value="online">Online</option>
@@ -1922,7 +1923,7 @@ export const AdminDashboard: React.FC = () => {
                     type="date"
                     value={newAptDate}
                     onChange={(e) => setNewAptDate(e.target.value)}
-                    className="w-full px-2 py-2 border border-neutral-300 rounded-lg text-xs"
+                    className="w-full px-2.5 sm:px-2 py-2 border border-neutral-300 rounded-lg text-xs"
                   />
                 </div>
                 <div>
@@ -1934,7 +1935,7 @@ export const AdminDashboard: React.FC = () => {
                     value={newAptTimeSlot}
                     onChange={(e) => setNewAptTimeSlot(e.target.value)}
                     placeholder="10:00 AM"
-                    className="w-full px-2 py-2 border border-neutral-300 rounded-lg text-xs"
+                    className="w-full px-2.5 sm:px-2 py-2 border border-neutral-300 rounded-lg text-xs"
                   />
                 </div>
               </div>
@@ -1952,17 +1953,17 @@ export const AdminDashboard: React.FC = () => {
                 />
               </div>
 
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setShowAddAptModal(false)}
-                  className="px-4 py-2 border border-neutral-300 rounded-lg text-xs font-semibold"
+                  className="w-full sm:w-auto px-4 py-2 border border-neutral-300 rounded-lg text-xs font-semibold"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-neutral-950 text-white rounded-lg text-xs font-semibold uppercase tracking-wider"
+                  className="w-full sm:w-auto px-5 py-2.5 sm:py-2 bg-neutral-950 text-white rounded-lg text-xs font-semibold uppercase tracking-wider"
                 >
                   Book Appointment
                 </button>
@@ -1976,173 +1977,42 @@ export const AdminDashboard: React.FC = () => {
       {/* MODAL: ADD INTERVENTION VIDEO (CLOUDINARY UPLOAD) */}
       {/* ========================================================================= */}
       {showAddVideoModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl max-w-xl w-full border border-neutral-200 shadow-2xl p-6 space-y-4 animate-in fade-in max-h-[92vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-xl w-full border border-neutral-200 shadow-2xl p-4 sm:p-6 space-y-4 animate-in fade-in max-h-[92vh] overflow-y-auto">
             {/* Modal Header */}
-            <div className="flex items-center justify-between border-b border-neutral-200 pb-3">
-              <div>
-                <h3 className="font-serif text-lg font-bold text-neutral-950 flex items-center gap-2">
-                  <Film className="w-5 h-5 text-blue-600" />
+            <div className="flex items-start justify-between gap-2 border-b border-neutral-200 pb-3">
+              <div className="min-w-0">
+                <h3 className="font-serif text-base sm:text-lg font-bold text-neutral-950 flex items-center gap-2">
+                  <Film className="w-5 h-5 text-blue-600 shrink-0" />
                   <span>Upload & Prescribe Intervention Video</span>
                 </h3>
                 <p className="text-xs text-neutral-500 mt-0.5">
-                  Doctor video uploaded directly to Cloudinary and locked for patient PIN access.
+                  Upload a video file or paste a video link, and set patient PIN or public access.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={resetVideoForm}
-                className="text-neutral-400 hover:text-black p-1"
+                className="text-neutral-400 hover:text-black p-1 shrink-0"
               >
                 <XCircle className="w-5 h-5" />
               </button>
             </div>
 
-            {/* Cloudinary Video Dropzone & Upload State */}
-            <div className="space-y-3">
-              <label className="block text-[11px] font-bold uppercase tracking-wider text-neutral-700">
-                Session Video File (Cloudinary CDN)
-              </label>
-
-              {/* State 1: Uploading in Progress */}
-              {isUploadingVideo && (
-                <div className="p-5 border-2 border-dashed border-blue-400 bg-blue-50/60 rounded-xl space-y-3 text-center animate-in fade-in">
-                  <div className="flex items-center justify-center gap-2 text-blue-700 font-semibold text-xs">
-                    <Loader2 className="w-5 h-5 animate-spin" />
-                    <span>Uploading Video to Cloudinary CDN... {videoUploadProgress}%</span>
-                  </div>
-                  <div className="w-full bg-blue-100 rounded-full h-2.5 overflow-hidden">
-                    <div
-                      className="bg-blue-600 h-2.5 rounded-full transition-all duration-300"
-                      style={{ width: `${videoUploadProgress}%` }}
-                    />
-                  </div>
-                  <p className="text-[11px] text-blue-600 font-mono">
-                    {videoFile?.name} · {(Number(videoFile?.size || 0) / (1024 * 1024)).toFixed(1)} MB
-                  </p>
-                </div>
-              )}
-
-              {/* State 2: Upload Succeeded */}
-              {!isUploadingVideo && uploadedVideoUrl && (
-                <div className="p-4 border border-emerald-300 bg-emerald-50/60 rounded-xl space-y-3 animate-in fade-in">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2 text-emerald-800 text-xs font-bold">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span>Uploaded to Cloudinary Successfully!</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setUploadedVideoUrl('');
-                        setUploadedThumbnailUrl('');
-                        setVideoFile(null);
-                      }}
-                      className="text-[11px] text-red-600 hover:text-red-800 font-semibold underline"
-                    >
-                      Remove / Re-upload
-                    </button>
-                  </div>
-
-                  {/* Video preview thumbnail & stream badge */}
-                  <div className="flex items-center gap-3 bg-white p-2.5 rounded-lg border border-emerald-200">
-                    {uploadedThumbnailUrl ? (
-                      <img
-                        src={uploadedThumbnailUrl}
-                        alt="Preview"
-                        className="w-16 h-12 object-cover rounded bg-neutral-900 shrink-0"
-                      />
-                    ) : (
-                      <div className="w-16 h-12 rounded bg-neutral-900 flex items-center justify-center text-white shrink-0">
-                        <Film className="w-5 h-5 opacity-70" />
-                      </div>
-                    )}
-                    <div className="flex-1 min-w-0">
-                      <p className="text-xs font-semibold text-neutral-900 truncate">
-                        {videoFile?.name || 'Uploaded Video Stream'}
-                      </p>
-                      <p className="text-[10px] text-neutral-500 font-mono truncate">
-                        {uploadedVideoUrl}
-                      </p>
-                      <span className="inline-block mt-1 text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.2 rounded font-mono">
-                        Auto-detected Duration: {newVideoDuration}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* State 3: Idle Dropzone */}
-              {!isUploadingVideo && !uploadedVideoUrl && (
-                <div className="space-y-2">
-                  <label
-                    htmlFor="cloudinary-video-input"
-                    className="block p-6 border-2 border-dashed border-neutral-300 hover:border-black rounded-xl text-center cursor-pointer transition-colors bg-neutral-50/50 hover:bg-neutral-50 group"
-                  >
-                    <input
-                      id="cloudinary-video-input"
-                      type="file"
-                      accept="video/mp4,video/webm,video/quicktime,video/mkv,video/*"
-                      onChange={handleVideoFileSelect}
-                      className="hidden"
-                    />
-                    <UploadCloud className="w-8 h-8 text-neutral-400 group-hover:text-black mx-auto mb-2 transition-colors" />
-                    <p className="text-xs font-bold text-neutral-900">
-                      Choose video file or drag and drop here
-                    </p>
-                    <p className="text-[11px] text-neutral-500 mt-1">
-                      MP4, MOV, WebM, MKV · Automatically uploaded to Cloudinary
-                    </p>
-
-                    <div className="mt-3 inline-flex items-center gap-1.5 text-[10px] font-mono px-2.5 py-1 rounded-full bg-white border border-neutral-200">
-                      <span
-                        className={`w-2 h-2 rounded-full ${
-                          isCloudinaryConfigured ? 'bg-emerald-500' : 'bg-amber-500'
-                        }`}
-                      />
-                      <span>
-                        {isCloudinaryConfigured
-                          ? `Cloudinary Connected (${cloudinaryService.cloudName})`
-                          : 'Simulation Preview Mode (Add keys to .env)'}
-                      </span>
-                    </div>
-                  </label>
-
-                  {videoUploadError && (
-                    <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800 flex items-center gap-2">
-                      <AlertCircle className="w-4 h-4 shrink-0 text-red-600" />
-                      <span>{videoUploadError}</span>
-                    </div>
-                  )}
-
-                  {/* Optional: Direct URL fallback */}
-                  <div className="text-right">
-                    <button
-                      type="button"
-                      onClick={() => setShowManualUrlInput(!showManualUrlInput)}
-                      className="text-[11px] text-neutral-500 hover:text-black font-medium underline"
-                    >
-                      {showManualUrlInput ? 'Hide URL field' : 'Or paste direct video/Cloudinary link'}
-                    </button>
-                  </div>
-
-                  {showManualUrlInput && (
-                    <div className="p-3 bg-neutral-50 rounded-lg border border-neutral-200 space-y-1">
-                      <label className="block text-[10px] font-mono uppercase text-neutral-600">
-                        Direct Video Stream URL
-                      </label>
-                      <input
-                        type="url"
-                        value={manualVideoUrl}
-                        onChange={(e) => setManualVideoUrl(e.target.value)}
-                        placeholder="https://res.cloudinary.com/your-cloud/video/upload/session.mp4"
-                        className="w-full px-3 py-1.5 border border-neutral-300 rounded text-xs font-mono"
-                      />
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
+            {/* Video Source Selector: Upload File vs Use Link */}
+            <VideoSourceSelector
+              onChange={({ videoUrl, thumbnailUrl, duration, suggestedTitle }) => {
+                setSelectedVideoUrl(videoUrl);
+                setSelectedVideoThumbnail(thumbnailUrl || '');
+                if (duration) setNewVideoDuration(duration);
+                if (suggestedTitle && !newVideoTitle.trim()) {
+                  setNewVideoTitle(suggestedTitle);
+                }
+              }}
+              onUploadingChange={setIsUploadingVideo}
+              error={videoUploadError}
+              onClearError={() => setVideoUploadError('')}
+            />
 
             <form onSubmit={handleAddVideo} className="space-y-3 pt-2 border-t border-neutral-200">
               <div>
@@ -2159,7 +2029,7 @@ export const AdminDashboard: React.FC = () => {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-bold uppercase text-neutral-700 mb-1">
                     Duration
@@ -2200,18 +2070,18 @@ export const AdminDashboard: React.FC = () => {
                 />
               </div>
 
-              <div className="flex justify-end gap-2 pt-2 border-t border-neutral-100">
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2 border-t border-neutral-100">
                 <button
                   type="button"
                   onClick={resetVideoForm}
-                  className="px-4 py-2 border border-neutral-300 rounded-lg text-xs font-semibold hover:border-black"
+                  className="w-full sm:w-auto px-4 py-2 border border-neutral-300 rounded-lg text-xs font-semibold hover:border-black"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={isUploadingVideo}
-                  className="px-5 py-2 bg-neutral-950 text-white rounded-lg text-xs font-semibold uppercase tracking-wider hover:bg-neutral-800 disabled:opacity-50 flex items-center gap-1.5 shadow-xs"
+                  className="w-full sm:w-auto justify-center px-5 py-2.5 sm:py-2 bg-neutral-950 text-white rounded-lg text-xs font-semibold uppercase tracking-wider hover:bg-neutral-800 disabled:opacity-50 flex items-center gap-1.5 shadow-xs"
                 >
                   {isUploadingVideo ? (
                     <>
@@ -2235,16 +2105,16 @@ export const AdminDashboard: React.FC = () => {
       {/* MODAL: WRITE ARTICLE */}
       {/* ========================================================================= */}
       {showAddArticleModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl max-w-lg w-full border border-neutral-200 shadow-2xl p-6 space-y-4 animate-in fade-in">
-            <div className="flex items-center justify-between border-b border-neutral-200 pb-3">
-              <h3 className="font-serif text-lg font-bold text-neutral-950">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-lg w-full border border-neutral-200 shadow-2xl p-4 sm:p-6 space-y-4 animate-in fade-in max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between gap-2 border-b border-neutral-200 pb-3">
+              <h3 className="font-serif text-base sm:text-lg font-bold text-neutral-950">
                 Write Psychoeducational Article
               </h3>
               <button
                 type="button"
                 onClick={() => setShowAddArticleModal(false)}
-                className="text-neutral-400 hover:text-black"
+                className="text-neutral-400 hover:text-black shrink-0"
               >
                 <XCircle className="w-5 h-5" />
               </button>
@@ -2307,17 +2177,17 @@ export const AdminDashboard: React.FC = () => {
                 />
               </div>
 
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setShowAddArticleModal(false)}
-                  className="px-4 py-2 border border-neutral-300 rounded-lg text-xs font-semibold"
+                  className="w-full sm:w-auto px-4 py-2 border border-neutral-300 rounded-lg text-xs font-semibold"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-neutral-950 text-white rounded-lg text-xs font-semibold uppercase tracking-wider"
+                  className="w-full sm:w-auto px-5 py-2.5 sm:py-2 bg-neutral-950 text-white rounded-lg text-xs font-semibold uppercase tracking-wider"
                 >
                   Publish Article
                 </button>
@@ -2331,21 +2201,21 @@ export const AdminDashboard: React.FC = () => {
       {/* MODAL: ADD WORDS & MOMENTS PHOTO */}
       {/* ========================================================================= */}
       {showAddMomentModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl max-w-lg w-full border border-neutral-200 shadow-2xl p-6 space-y-4 animate-in fade-in max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-neutral-200 pb-3">
-              <div>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-lg w-full border border-neutral-200 shadow-2xl p-4 sm:p-6 space-y-4 animate-in fade-in max-h-[92vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-2 border-b border-neutral-200 pb-3">
+              <div className="min-w-0">
                 <span className="text-[10px] uppercase font-mono tracking-widest text-neutral-400">
                   Section 7 · Homepage
                 </span>
-                <h3 className="font-serif text-lg font-bold text-neutral-950">
+                <h3 className="font-serif text-base sm:text-lg font-bold text-neutral-950">
                   Add Word & Moment Photo
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={resetMomentForm}
-                className="text-neutral-400 hover:text-black transition-colors"
+                className="text-neutral-400 hover:text-black transition-colors shrink-0"
               >
                 <XCircle className="w-5 h-5" />
               </button>
@@ -2512,18 +2382,18 @@ export const AdminDashboard: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex justify-end gap-2 pt-2 border-t border-neutral-100">
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2 border-t border-neutral-100">
                 <button
                   type="button"
                   onClick={resetMomentForm}
-                  className="px-4 py-2 border border-neutral-300 rounded-lg text-xs font-semibold text-neutral-700 hover:bg-neutral-100 transition-colors"
+                  className="w-full sm:w-auto px-4 py-2 border border-neutral-300 rounded-lg text-xs font-semibold text-neutral-700 hover:bg-neutral-100 transition-colors"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={isUploadingMoment}
-                  className="px-5 py-2 bg-neutral-950 text-white rounded-lg text-xs font-semibold uppercase tracking-wider hover:bg-neutral-800 transition-colors flex items-center gap-1.5 shadow-xs disabled:opacity-50"
+                  className="w-full sm:w-auto justify-center px-5 py-2.5 sm:py-2 bg-neutral-950 text-white rounded-lg text-xs font-semibold uppercase tracking-wider hover:bg-neutral-800 transition-colors flex items-center gap-1.5 shadow-xs disabled:opacity-50"
                 >
                   <Sparkles className="w-3.5 h-3.5 text-amber-300" />
                   <span>Publish to Homepage</span>

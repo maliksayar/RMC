@@ -132,7 +132,7 @@ export const DisclaimerPage: React.FC = () => {
 
       {/* Navigation Footer */}
       <div className="pt-6 border-t border-neutral-200 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs">
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center justify-center gap-4">
           <Link
             to="/privacy"
             className="text-neutral-900 font-semibold hover:underline inline-flex items-center gap-1"

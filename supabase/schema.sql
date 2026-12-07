@@ -74,8 +74,8 @@ CREATE TABLE IF NOT EXISTS public.appointments (
   patient_name TEXT NOT NULL,
   patient_phone TEXT NOT NULL,
   patient_email TEXT NOT NULL,
-  service TEXT NOT NULL,
-  treatment_area TEXT NOT NULL,
+  service TEXT NOT NULL DEFAULT 'Psychotherapy',
+  treatment_area TEXT DEFAULT 'General Consultation',
   type TEXT NOT NULL CHECK (type IN ('online', 'offline')),
   date TEXT NOT NULL,
   time_slot TEXT NOT NULL,
@@ -99,6 +99,11 @@ CREATE POLICY "Appointments are viewable by all authenticated users"
 DROP POLICY IF EXISTS "Allow appointment status updates" ON public.appointments;
 CREATE POLICY "Allow appointment status updates"
   ON public.appointments FOR UPDATE
+  USING (true);
+
+DROP POLICY IF EXISTS "Allow deleting appointments" ON public.appointments;
+CREATE POLICY "Allow deleting appointments"
+  ON public.appointments FOR DELETE
   USING (true);
 
 

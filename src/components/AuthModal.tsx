@@ -214,12 +214,12 @@ export const AuthModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
       <div className="bg-white rounded-2xl max-w-md w-full border border-neutral-200 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
         {/* Header */}
-        <div className="px-6 py-5 bg-[#121212] text-white flex items-center justify-between shrink-0">
-          <div>
-            <div className="flex items-center gap-2">
+        <div className="px-4 sm:px-6 py-4 sm:py-5 bg-[#121212] text-white flex items-center justify-between gap-2 shrink-0">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
               <span className="text-[10px] font-mono uppercase tracking-widest text-neutral-400">
                 Reality Mind Clinic
               </span>
@@ -233,7 +233,7 @@ export const AuthModal: React.FC = () => {
                 </span>
               )}
             </div>
-            <h2 className="text-lg font-serif font-bold text-white mt-1">
+            <h2 className="text-base sm:text-lg font-serif font-bold text-white mt-1 truncate">
               {currentUser
                 ? 'Your Account Session'
                 : authModalMode === 'signin'
@@ -244,19 +244,19 @@ export const AuthModal: React.FC = () => {
           <button
             type="button"
             onClick={() => setAuthModalOpen(false)}
-            className="text-neutral-400 hover:text-white p-1.5 rounded-lg transition-colors"
+            className="text-neutral-400 hover:text-white p-1.5 rounded-lg transition-colors shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="p-6 overflow-y-auto space-y-5">
+        <div className="p-4 sm:p-6 overflow-y-auto space-y-5">
           {/* Currently logged-in profile display */}
           {currentUser ? (
             <div className="space-y-4">
               <div className="p-4 bg-neutral-50 border border-neutral-200 rounded-xl space-y-2.5">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <span
                     className={`text-[10px] font-mono uppercase px-2.5 py-0.5 rounded font-bold ${
                       isAdmin

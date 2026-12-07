@@ -29,9 +29,9 @@ export const AboutPage: React.FC = () => {
   ];
 
   return (
-    <div className="space-y-16 py-10 sm:py-14 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+    <div className="space-y-10 sm:space-y-16 py-6 sm:py-14 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
       {/* 1. Header & Hero Intro */}
-      <section className="border border-neutral-300 bg-white p-6 sm:p-12 rounded-xl shadow-xs">
+      <section className="border border-neutral-300 bg-white p-5 sm:p-12 rounded-xl shadow-xs">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
           {/* Portrait Photo */}
           <div className="lg:col-span-4 max-w-sm mx-auto lg:mx-0 w-full">
@@ -100,7 +100,7 @@ export const AboutPage: React.FC = () => {
       </section>
 
       {/* 2. My Approach to Therapy */}
-      <section className="border border-neutral-200 bg-white p-8 sm:p-10 rounded-xl space-y-6">
+      <section className="border border-neutral-200 bg-white p-5 sm:p-10 rounded-xl space-y-6">
         <div className="flex items-center gap-2.5 text-neutral-900 border-b border-neutral-100 pb-4">
           <Layers className="w-5 h-5" />
           <h2 className="font-garamond text-2xl sm:text-3xl font-bold text-neutral-950">
@@ -125,7 +125,7 @@ export const AboutPage: React.FC = () => {
       </section>
 
       {/* 3. Clinical Areas of Focus */}
-      <section className="border border-neutral-200 bg-white p-8 sm:p-10 rounded-xl space-y-6">
+      <section className="border border-neutral-200 bg-white p-5 sm:p-10 rounded-xl space-y-6">
         <div className="border-b border-neutral-100 pb-4">
           <h2 className="font-garamond text-2xl sm:text-3xl font-bold text-neutral-950">
             Clinical Areas of Focus
@@ -151,7 +151,7 @@ export const AboutPage: React.FC = () => {
       </section>
 
       {/* 4. Clinical Hypnotherapy */}
-      <section className="border border-neutral-200 bg-white p-8 sm:p-10 rounded-xl space-y-6">
+      <section className="border border-neutral-200 bg-white p-5 sm:p-10 rounded-xl space-y-6">
         <div className="flex items-center gap-2.5 text-neutral-900 border-b border-neutral-100 pb-4">
           <Sparkles className="w-5 h-5" />
           <h2 className="font-garamond text-2xl sm:text-3xl font-bold text-neutral-950">
@@ -173,7 +173,7 @@ export const AboutPage: React.FC = () => {
       </section>
 
       {/* 5. Education, Clinical Training & Research */}
-      <section className="border border-neutral-200 bg-white p-8 sm:p-10 rounded-xl space-y-6">
+      <section className="border border-neutral-200 bg-white p-5 sm:p-10 rounded-xl space-y-6">
         <div className="flex items-center gap-2.5 text-neutral-900 border-b border-neutral-100 pb-4">
           <GraduationCap className="w-5 h-5" />
           <h2 className="font-garamond text-2xl sm:text-3xl font-bold text-neutral-950">
@@ -198,7 +198,7 @@ export const AboutPage: React.FC = () => {
       </section>
 
       {/* 6. Professional Experience */}
-      <section className="border border-neutral-200 bg-white p-8 sm:p-10 rounded-xl space-y-6">
+      <section className="border border-neutral-200 bg-white p-5 sm:p-10 rounded-xl space-y-6">
         <div className="flex items-center gap-2.5 text-neutral-900 border-b border-neutral-100 pb-4">
           <Briefcase className="w-5 h-5" />
           <h2 className="font-garamond text-2xl sm:text-3xl font-bold text-neutral-950">
@@ -217,7 +217,7 @@ export const AboutPage: React.FC = () => {
       </section>
 
       {/* 7. How I Work & CTA */}
-      <section className="border border-neutral-900 bg-neutral-950 text-white p-8 sm:p-12 rounded-xl space-y-6">
+      <section className="border border-neutral-900 bg-neutral-950 text-white p-6 sm:p-12 rounded-xl space-y-6">
         <div className="max-w-3xl space-y-4">
           <div className="flex items-center gap-2 text-neutral-400 text-xs font-mono uppercase tracking-wider">
             <HeartHandshake className="w-4 h-4 text-white" />
@@ -242,7 +242,7 @@ export const AboutPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setBookingModalOpen(true)}
-              className="bg-white text-black px-7 py-3.5 rounded text-xs font-semibold uppercase tracking-widest hover:bg-neutral-200 transition-all shadow-sm"
+              className="w-full sm:w-auto bg-white text-black px-7 py-3.5 rounded text-xs font-semibold uppercase tracking-widest hover:bg-neutral-200 transition-all shadow-sm"
             >
               Book a Consultation
             </button>

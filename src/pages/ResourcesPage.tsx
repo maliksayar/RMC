@@ -26,6 +26,8 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { InterventionVideo, ResourceKind, TreatmentArea } from '../types';
+import { parseVideoSource, isValidVideoUrl, DEFAULT_VIDEO_THUMBNAIL, DEFAULT_EDU_THUMBNAIL } from '../lib/videoUtils';
+import { VideoSourceSelector } from '../components/VideoSourceSelector';
 
 export const ResourcesPage: React.FC = () => {
   const {
@@ -53,6 +55,9 @@ export const ResourcesPage: React.FC = () => {
   const [modalCategory, setModalCategory] = useState('Psychoeducation');
   const [modalDuration, setModalDuration] = useState('6 mins');
   const [modalVideoUrl, setModalVideoUrl] = useState('');
+  const [modalThumbnailUrl, setModalThumbnailUrl] = useState('');
+  const [modalIsUploading, setModalIsUploading] = useState(false);
+  const [modalSourceError, setModalSourceError] = useState('');
   const [modalDescription, setModalDescription] = useState('');
 
   // Expanded details for Category A cards
@@ -83,6 +88,17 @@ export const ResourcesPage: React.FC = () => {
   const interventionVideos = filteredVideos.filter((v) => v.resourceKind !== 'educational');
   const educationalVideos = filteredVideos.filter((v) => v.resourceKind === 'educational');
 
+  const resetUploadModal = () => {
+    setShowUploadModal(false);
+    setModalTitle('');
+    setModalDescription('');
+    setModalVideoUrl('');
+    setModalThumbnailUrl('');
+    setModalDuration('6 mins');
+    setModalIsUploading(false);
+    setModalSourceError('');
+  };
+
   const handleAdminUpload = (e: React.FormEvent) => {
     e.preventDefault();
     if (!modalTitle.trim()) {
@@ -90,11 +106,14 @@ export const ResourcesPage: React.FC = () => {
       return;
     }
 
-    // Default stock medical thumbnail
+    if (!isValidVideoUrl(modalVideoUrl)) {
+      setModalSourceError('Please upload a video file or paste a valid video link.');
+      return;
+    }
+
+    const parsedSource = parseVideoSource(modalVideoUrl);
     const defaultThumbnail =
-      modalResourceKind === 'educational'
-        ? 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=800&q=80'
-        : 'https://images.unsplash.com/photo-1506126613408-eca07ce68773?auto=format&fit=crop&w=800&q=80';
+      modalResourceKind === 'educational' ? DEFAULT_EDU_THUMBNAIL : DEFAULT_VIDEO_THUMBNAIL;
 
     addIntervention({
       title: modalTitle.trim(),
@@ -102,19 +121,14 @@ export const ResourcesPage: React.FC = () => {
       isRestricted: modalResourceKind === 'educational' ? false : modalIsRestricted,
       category: modalCategory,
       duration: modalDuration || '8 mins',
-      videoUrl: modalVideoUrl || undefined,
-      thumbnailUrl: defaultThumbnail,
+      videoUrl: modalVideoUrl,
+      thumbnailUrl: modalThumbnailUrl || parsedSource.thumbnailUrl || defaultThumbnail,
       description: modalDescription || 'Dynamic clinical resource uploaded by Reality Mind Clinic therapist.',
       type: 'video',
       typicallyAssignedFor: 'Clinical practice and guidance'
     });
 
-    // Reset and close
-    setShowUploadModal(false);
-    setModalTitle('');
-    setModalDescription('');
-    setModalVideoUrl('');
-    alert('Video successfully added to the dynamic clinic resources library!');
+    resetUploadModal();
   };
 
   const isVideoUnlocked = (video: InterventionVideo) => {
@@ -131,9 +145,9 @@ export const ResourcesPage: React.FC = () => {
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-14 space-y-12">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-14 space-y-8 sm:space-y-12">
       {/* 1. Header Banner */}
-      <div className="border border-neutral-300 bg-white rounded-xl p-8 sm:p-12 shadow-xs space-y-6">
+      <div className="border border-neutral-300 bg-white rounded-xl p-5 sm:p-12 shadow-xs space-y-6">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="space-y-3 max-w-3xl">
             <div className="inline-flex items-center gap-2 px-3 py-1 bg-neutral-100 rounded-full text-xs font-semibold uppercase tracking-wider font-mono text-neutral-800">
@@ -149,9 +163,9 @@ export const ResourcesPage: React.FC = () => {
           </div>
 
           {/* PIN Status & Admin Upload Actions */}
-          <div className="flex flex-col sm:flex-row lg:flex-col gap-3 shrink-0">
+          <div className="flex flex-col sm:flex-row lg:flex-col gap-3 shrink-0 w-full lg:w-auto">
             {/* PIN Unlock Status Box */}
-            <div className="border border-neutral-200 bg-neutral-50/70 p-4 rounded-lg text-xs space-y-2 max-w-xs">
+            <div className="border border-neutral-200 bg-neutral-50/70 p-4 rounded-lg text-xs space-y-2 w-full sm:max-w-xs">
               <div className="flex items-center justify-between">
                 <span className="font-mono text-[10px] uppercase font-bold text-neutral-500">
                   Prescription Access
@@ -245,13 +259,13 @@ export const ResourcesPage: React.FC = () => {
 
       {/* 2. Filter Bar & Search */}
       <div className="space-y-4">
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
+        <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4">
           {/* Main Content Tabs */}
-          <div className="inline-flex p-1 bg-neutral-200/80 rounded-lg text-xs font-semibold">
+          <div className="grid grid-cols-1 sm:inline-flex gap-1 p-1.5 sm:p-1 bg-neutral-200/80 rounded-lg text-xs font-semibold w-full lg:w-auto">
             <button
               type="button"
               onClick={() => setActiveTab('all')}
-              className={`px-4 py-2 rounded-md transition-all cursor-pointer ${
+              className={`px-3 sm:px-4 py-2 rounded-md transition-all cursor-pointer text-center whitespace-nowrap ${
                 activeTab === 'all'
                   ? 'bg-white text-black shadow-xs font-bold'
                   : 'text-neutral-700 hover:text-black'
@@ -262,7 +276,7 @@ export const ResourcesPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setActiveTab('interventions')}
-              className={`px-4 py-2 rounded-md transition-all cursor-pointer ${
+              className={`px-3 sm:px-4 py-2 rounded-md transition-all cursor-pointer text-center whitespace-nowrap ${
                 activeTab === 'interventions'
                   ? 'bg-white text-black shadow-xs font-bold'
                   : 'text-neutral-700 hover:text-black'
@@ -273,7 +287,7 @@ export const ResourcesPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setActiveTab('educational')}
-              className={`px-4 py-2 rounded-md transition-all cursor-pointer ${
+              className={`px-3 sm:px-4 py-2 rounded-md transition-all cursor-pointer text-center whitespace-nowrap ${
                 activeTab === 'educational'
                   ? 'bg-white text-black shadow-xs font-bold'
                   : 'text-neutral-700 hover:text-black'
@@ -284,7 +298,7 @@ export const ResourcesPage: React.FC = () => {
           </div>
 
           {/* Search Box */}
-          <div className="relative min-w-[260px]">
+          <div className="relative w-full lg:w-72">
             <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -300,7 +314,7 @@ export const ResourcesPage: React.FC = () => {
       {/* 3. SECTION A: THERAPEUTIC INTERVENTION VIDEOS (When All or Interventions tab active) */}
       {(activeTab === 'all' || activeTab === 'interventions') && (
         <section className="space-y-6">
-          <div className="border-b border-neutral-200 pb-3 flex items-center justify-between">
+          <div className="border-b border-neutral-200 pb-3 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <span className="w-6 h-6 rounded-full bg-neutral-900 text-white text-xs font-bold flex items-center justify-center font-mono">
                 A
@@ -513,7 +527,7 @@ export const ResourcesPage: React.FC = () => {
                     </button>
 
                     {/* Admin Delete Action */}
-                    {role === 'psychologist' && (
+                    {(isAdmin || role === 'psychologist') && (
                       <button
                         type="button"
                         onClick={() => {
@@ -539,7 +553,7 @@ export const ResourcesPage: React.FC = () => {
       {/* 4. SECTION B: EDUCATIONAL / EXPLANATION VIDEOS (When All or Educational tab active) */}
       {(activeTab === 'all' || activeTab === 'educational') && (
         <section className="space-y-6 pt-4">
-          <div className="border-b border-neutral-200 pb-3 flex items-center justify-between">
+          <div className="border-b border-neutral-200 pb-3 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <span className="w-6 h-6 rounded-full bg-neutral-900 text-white text-xs font-bold flex items-center justify-center font-mono">
                 B
@@ -636,7 +650,7 @@ export const ResourcesPage: React.FC = () => {
                     <span>Watch Educational Video</span>
                   </button>
 
-                  {role === 'psychologist' && (
+                  {(isAdmin || role === 'psychologist') && (
                     <button
                       type="button"
                       onClick={() => {
@@ -660,8 +674,8 @@ export const ResourcesPage: React.FC = () => {
 
       {/* 5. MODAL: DYNAMIC ADMIN VIDEO UPLOADER */}
       {showUploadModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-white border border-neutral-300 w-full max-w-lg rounded-xl shadow-2xl p-6 sm:p-8 space-y-5 max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white border border-neutral-300 w-full max-w-lg rounded-xl shadow-2xl p-4 sm:p-8 space-y-5 max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-neutral-200 pb-3">
               <div>
                 <h3 className="font-garamond text-2xl font-bold text-neutral-950">
@@ -673,7 +687,7 @@ export const ResourcesPage: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={() => setShowUploadModal(false)}
+                onClick={resetUploadModal}
                 className="text-neutral-400 hover:text-neutral-900 text-sm font-bold p-1 cursor-pointer"
               >
                 ✕
@@ -681,12 +695,27 @@ export const ResourcesPage: React.FC = () => {
             </div>
 
             <form onSubmit={handleAdminUpload} className="space-y-4 text-xs font-sans">
+              {/* Video Source Selector: Upload Video File vs Use Video Link */}
+              <VideoSourceSelector
+                onChange={({ videoUrl, thumbnailUrl, duration, suggestedTitle }) => {
+                  setModalVideoUrl(videoUrl);
+                  setModalThumbnailUrl(thumbnailUrl || '');
+                  if (duration) setModalDuration(duration);
+                  if (suggestedTitle && !modalTitle.trim()) {
+                    setModalTitle(suggestedTitle);
+                  }
+                }}
+                onUploadingChange={setModalIsUploading}
+                error={modalSourceError}
+                onClearError={() => setModalSourceError('')}
+              />
+
               {/* Kind Selector */}
               <div>
                 <label className="block font-bold text-neutral-800 mb-1.5">
                   Content Kind *
                 </label>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => {
@@ -749,7 +778,7 @@ export const ResourcesPage: React.FC = () => {
               {modalResourceKind === 'intervention' && (
                 <div className="p-3 bg-neutral-50 border border-neutral-200 rounded space-y-2">
                   <span className="block font-bold text-neutral-900">Access Protection</span>
-                  <div className="flex items-center gap-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
                     <label className="flex items-center gap-1.5 cursor-pointer">
                       <input
                         type="radio"
@@ -785,20 +814,6 @@ export const ResourcesPage: React.FC = () => {
                 />
               </div>
 
-              {/* Video URL */}
-              <div>
-                <label className="block font-bold text-neutral-800 mb-1">
-                  Video URL or Embed Source (Optional)
-                </label>
-                <input
-                  type="text"
-                  placeholder="https://..."
-                  value={modalVideoUrl}
-                  onChange={(e) => setModalVideoUrl(e.target.value)}
-                  className="w-full p-2 border border-neutral-300 rounded text-xs bg-white"
-                />
-              </div>
-
               {/* Description */}
               <div>
                 <label className="block font-bold text-neutral-800 mb-1">
@@ -815,19 +830,20 @@ export const ResourcesPage: React.FC = () => {
               </div>
 
               {/* Submit Buttons */}
-              <div className="pt-3 flex items-center justify-end gap-2 border-t border-neutral-200">
+              <div className="pt-3 flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2 border-t border-neutral-200">
                 <button
                   type="button"
-                  onClick={() => setShowUploadModal(false)}
-                  className="px-4 py-2 border border-neutral-300 rounded text-xs font-semibold hover:bg-neutral-100 cursor-pointer"
+                  onClick={resetUploadModal}
+                  className="w-full sm:w-auto px-4 py-2.5 sm:py-2 border border-neutral-300 rounded text-xs font-semibold hover:bg-neutral-100 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-6 py-2 bg-black text-white rounded text-xs font-semibold uppercase tracking-wider hover:bg-neutral-800 cursor-pointer shadow-xs"
+                  disabled={modalIsUploading}
+                  className="w-full sm:w-auto px-6 py-2.5 sm:py-2 bg-black text-white rounded text-xs font-semibold uppercase tracking-wider hover:bg-neutral-800 disabled:opacity-50 cursor-pointer shadow-xs"
                 >
-                  Add Video to Library
+                  {modalIsUploading ? 'Uploading Video...' : 'Add Video to Library'}
                 </button>
               </div>
             </form>

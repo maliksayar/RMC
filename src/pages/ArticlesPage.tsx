@@ -18,13 +18,13 @@ export const ArticlesPage: React.FC = () => {
   });
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-12">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10 space-y-8 sm:space-y-12">
       {/* Header */}
-      <div className="border-b border-neutral-200 pb-8 text-center max-w-3xl mx-auto space-y-3">
+      <div className="border-b border-neutral-200 pb-6 sm:pb-8 text-center max-w-3xl mx-auto space-y-3">
         <span className="text-[11px] uppercase font-mono tracking-widest text-neutral-400 font-bold">
           Reality Mind Clinic · Section 5
         </span>
-        <h1 className="font-garamond text-4xl sm:text-5xl font-bold text-neutral-950">
+        <h1 className="font-garamond text-3xl sm:text-5xl font-bold text-neutral-950">
           Psychoeducation & Clinical Guidance
         </h1>
         <p className="text-xs sm:text-base text-neutral-600 leading-relaxed font-sans">
@@ -34,7 +34,7 @@ export const ArticlesPage: React.FC = () => {
 
       {/* Filter and Search */}
       <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap justify-center sm:justify-start gap-2 w-full sm:w-auto">
           {categories.map((cat) => (
             <button
               key={cat}
@@ -65,7 +65,7 @@ export const ArticlesPage: React.FC = () => {
 
       {/* Articles Grid */}
       {filtered.length === 0 ? (
-        <div className="bg-white border border-neutral-200 rounded-2xl p-12 text-center space-y-3 max-w-lg mx-auto shadow-xs">
+        <div className="bg-white border border-neutral-200 rounded-2xl p-6 sm:p-12 text-center space-y-3 max-w-lg mx-auto shadow-xs">
           <BookOpen className="w-10 h-10 text-neutral-400 mx-auto" />
           <h3 className="font-garamond text-2xl font-bold text-neutral-900">
             No Psychoeducational Articles Published Yet

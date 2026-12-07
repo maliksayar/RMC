@@ -15,35 +15,35 @@ export const ClinicLogo: React.FC<ClinicLogoProps> = ({
   layout = 'horizontal',
   className = ''
 }) => {
-  // Balanced size scales for icon and typography
+  // Balanced size scales for icon and typography across mobile & desktop
   const sizeStyles = {
     sm: {
       icon: 'w-8 h-8',
-      title: 'text-[13px] tracking-[0.18em]',
-      sub: 'text-[8.5px] tracking-[0.3em]',
-      tag: 'text-[9.5px]',
-      gap: 'gap-2.5'
+      title: 'text-[12px] sm:text-[13px] tracking-[0.14em] sm:tracking-[0.18em]',
+      sub: 'text-[8px] sm:text-[8.5px] tracking-[0.22em] sm:tracking-[0.3em]',
+      tag: 'text-[9px] sm:text-[9.5px]',
+      gap: 'gap-2 sm:gap-2.5'
     },
     md: {
-      icon: 'w-12 h-12',
-      title: 'text-[15px] sm:text-[17px] tracking-[0.2em]',
-      sub: 'text-[9.5px] sm:text-[10px] tracking-[0.32em]',
-      tag: 'text-[11px]',
-      gap: 'gap-3.5'
+      icon: 'w-10 h-10 sm:w-12 sm:h-12',
+      title: 'text-[14px] sm:text-[17px] tracking-[0.15em] sm:tracking-[0.2em]',
+      sub: 'text-[9px] sm:text-[10px] tracking-[0.24em] sm:tracking-[0.32em]',
+      tag: 'text-[10px] sm:text-[11px]',
+      gap: 'gap-2.5 sm:gap-3.5'
     },
     lg: {
-      icon: 'w-16 h-16',
-      title: 'text-2xl sm:text-3xl tracking-[0.22em]',
-      sub: 'text-xs tracking-[0.38em]',
-      tag: 'text-xs',
-      gap: 'gap-4'
+      icon: 'w-12 h-12 sm:w-16 sm:h-16',
+      title: 'text-xl sm:text-3xl tracking-[0.14em] sm:tracking-[0.22em]',
+      sub: 'text-[10px] sm:text-xs tracking-[0.26em] sm:tracking-[0.38em]',
+      tag: 'text-[11px] sm:text-xs',
+      gap: 'gap-3 sm:gap-4'
     },
     xl: {
-      icon: 'w-24 h-24 sm:w-28 sm:h-28',
-      title: 'text-3xl sm:text-4xl tracking-[0.24em]',
-      sub: 'text-xs sm:text-sm tracking-[0.42em]',
-      tag: 'text-sm',
-      gap: 'gap-5'
+      icon: 'w-20 h-20 sm:w-28 sm:h-28',
+      title: 'text-2xl sm:text-4xl tracking-[0.16em] sm:tracking-[0.24em]',
+      sub: 'text-[11px] sm:text-sm tracking-[0.28em] sm:tracking-[0.42em]',
+      tag: 'text-xs sm:text-sm',
+      gap: 'gap-3 sm:gap-5'
     }
   };
 
@@ -52,7 +52,7 @@ export const ClinicLogo: React.FC<ClinicLogoProps> = ({
 
   return (
     <div
-      className={`inline-flex ${isVertical ? 'flex-col items-center text-center' : `items-center ${current.gap}`
+      className={`inline-flex max-w-full ${isVertical ? 'flex-col items-center text-center' : `items-center ${current.gap}`
         } text-current ${className}`}
     >
       {/* 
@@ -89,7 +89,7 @@ export const ClinicLogo: React.FC<ClinicLogoProps> = ({
           {/* Tagline enclosed in fine parallel hairlines */}
           {showTagline && (
             <div className="w-full mt-2 pt-1 border-t border-b border-current/40 py-0.5 text-center">
-              <span className={`font-garamond italic text-current ${current.tag} tracking-wide whitespace-nowrap block opacity-90`}>
+              <span className={`font-garamond italic text-current ${current.tag} tracking-wide sm:whitespace-nowrap block opacity-90`}>
                 Beyond Symptoms. Real Recovery.
               </span>
             </div>

@@ -31,7 +31,7 @@ export const ArticleModal: React.FC = () => {
         </div>
 
         {/* Scrollable Content */}
-        <div className="p-6 sm:p-8 overflow-y-auto space-y-6">
+        <div className="p-4 sm:p-8 overflow-y-auto space-y-6">
           {/* Article Title & Metadata */}
           <div className="space-y-3 border-b border-neutral-200 pb-6">
             <h2 className="font-garamond text-2xl sm:text-4xl font-bold text-neutral-950 leading-tight">
@@ -41,12 +41,12 @@ export const ArticleModal: React.FC = () => {
               {activeArticle.subtitle}
             </p>
 
-            <div className="flex flex-wrap items-center gap-4 text-xs text-neutral-500 pt-2 font-mono">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-neutral-500 pt-2 font-mono">
               <span className="flex items-center gap-1.5">
                 <User className="w-3.5 h-3.5" />
                 {activeArticle.author}
               </span>
-              <span>·</span>
+              <span className="hidden sm:inline">·</span>
               <span className="flex items-center gap-1.5">
                 <Calendar className="w-3.5 h-3.5" />
                 {activeArticle.publishedDate}
@@ -55,7 +55,7 @@ export const ArticleModal: React.FC = () => {
           </div>
 
           {/* Featured Image */}
-          <div className="aspect-21/9 rounded-lg overflow-hidden border border-neutral-200">
+          <div className="aspect-video sm:aspect-21/9 rounded-lg overflow-hidden border border-neutral-200">
             <img
               src={activeArticle.coverImage}
               alt={activeArticle.title}
@@ -114,7 +114,7 @@ export const ArticleModal: React.FC = () => {
                 setActiveArticle(null);
                 setBookingModalOpen(true);
               }}
-              className="bg-white text-black px-4 py-2 text-xs uppercase font-semibold tracking-wider rounded hover:bg-neutral-200 shrink-0"
+              className="w-full sm:w-auto bg-white text-black px-4 py-2.5 text-xs uppercase font-semibold tracking-wider rounded hover:bg-neutral-200 shrink-0"
             >
               Book Consultation
             </button>
@@ -122,7 +122,7 @@ export const ArticleModal: React.FC = () => {
         </div>
 
         {/* Footer */}
-        <div className="p-4 border-t border-neutral-200 bg-neutral-50 flex items-center justify-between text-xs text-neutral-500 shrink-0">
+        <div className="p-3.5 sm:p-4 border-t border-neutral-200 bg-neutral-50 flex flex-wrap items-center justify-between gap-2 text-xs text-neutral-500 shrink-0">
           <span>Reality Mind Clinic Clinical Guidance</span>
           <button
             type="button"

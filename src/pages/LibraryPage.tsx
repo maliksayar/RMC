@@ -53,10 +53,10 @@ export const LibraryPage: React.FC = () => {
   });
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-10">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10 space-y-8 sm:space-y-10">
       {/* Header */}
-      <div className="border-b border-neutral-200 pb-8 flex flex-col md:flex-row md:items-end justify-between gap-6">
-        <div>
+      <div className="border-b border-neutral-200 pb-6 sm:pb-8 flex flex-col md:flex-row md:items-end justify-between gap-6">
+        <div className="min-w-0">
           <span className="text-[11px] uppercase font-mono tracking-widest text-neutral-400 font-bold">
             Section 7 · Reality Mind Clinic
           </span>
@@ -69,7 +69,7 @@ export const LibraryPage: React.FC = () => {
         </div>
 
         {/* PIN Status Card */}
-        <div className="border border-neutral-300 bg-white p-4 rounded-lg shadow-xs shrink-0 max-w-sm">
+        <div className="border border-neutral-300 bg-white p-4 rounded-lg shadow-xs shrink-0 w-full md:max-w-sm">
           {activeUnlockedPin ? (
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs">
@@ -159,7 +159,7 @@ export const LibraryPage: React.FC = () => {
           </div>
 
           {/* Search Box */}
-          <div className="relative min-w-[240px]">
+          <div className="relative w-full md:w-72">
             <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -195,7 +195,7 @@ export const LibraryPage: React.FC = () => {
 
       {/* Interventions Grid */}
       {filteredVideos.length === 0 ? (
-        <div className="bg-white border border-neutral-200 rounded-2xl p-12 text-center space-y-3 max-w-lg mx-auto shadow-xs">
+        <div className="bg-white border border-neutral-200 rounded-2xl p-6 sm:p-12 text-center space-y-3 max-w-lg mx-auto shadow-xs">
           <Activity className="w-10 h-10 text-neutral-400 mx-auto" />
           <h3 className="font-garamond text-2xl font-bold text-neutral-900">
             No Clinical Videos Uploaded Yet

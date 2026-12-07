@@ -100,12 +100,12 @@ export const HomePage: React.FC = () => {
   ];
 
   return (
-    <div className="space-y-20 pb-20">
+    <div className="space-y-10 sm:space-y-16 lg:space-y-20 pb-12 sm:pb-20">
       {/* Editorial Hero Frame matching Synopsis Style */}
-      <section className="pt-10 sm:pt-14 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto">
-        <div className="border border-neutral-300 bg-white p-6 sm:p-14 rounded-lg shadow-xs relative overflow-hidden">
+      <section className="pt-6 sm:pt-14 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto">
+        <div className="border border-neutral-300 bg-white p-4 sm:p-14 rounded-lg shadow-xs relative overflow-hidden">
           {/* Thin inner double hairline border matching clinic card */}
-          <div className="border border-neutral-200 p-6 sm:p-10 rounded-xs flex flex-col items-center text-center">
+          <div className="border border-neutral-200 p-4 sm:p-10 rounded-xs flex flex-col items-center text-center">
             {/* Clinic Logo Mark & Wordmark matching Card */}
             <div className="mb-4">
               <ClinicLogo size="xl" layout="vertical" showWordmark={true} showTagline={true} />
@@ -159,7 +159,7 @@ export const HomePage: React.FC = () => {
 
       {/* SECTION 1: ABOUT REALITY MIND CLINIC */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="border border-neutral-200 bg-white p-8 sm:p-10 rounded-lg space-y-4">
+        <div className="border border-neutral-200 bg-white p-5 sm:p-10 rounded-lg space-y-4">
           <span className="text-[11px] font-bold uppercase tracking-widest text-neutral-400">
             Section 1
           </span>
@@ -182,7 +182,7 @@ export const HomePage: React.FC = () => {
 
       {/* SECTION 2: WHAT CAN I HELP YOU WITH? */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="border border-neutral-200 bg-white p-8 sm:p-10 rounded-lg space-y-6">
+        <div className="border border-neutral-200 bg-white p-5 sm:p-10 rounded-lg space-y-6">
           <div className="max-w-3xl space-y-2">
             <span className="text-[11px] font-bold uppercase tracking-widest text-neutral-400">
               Section 2
@@ -228,7 +228,7 @@ export const HomePage: React.FC = () => {
 
       {/* SECTION 3: WHEN TO CONSIDER PROFESSIONAL HELP */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="border border-neutral-200 bg-white p-8 sm:p-10 rounded-lg space-y-6">
+        <div className="border border-neutral-200 bg-white p-5 sm:p-10 rounded-lg space-y-6">
           <div className="max-w-3xl space-y-2">
             <span className="text-[11px] font-bold uppercase tracking-widest text-neutral-400">
               Section 3
@@ -265,7 +265,7 @@ export const HomePage: React.FC = () => {
 
       {/* SECTION 4: HOW THERAPY CAN HELP? */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="border border-neutral-200 bg-white p-8 sm:p-10 rounded-lg space-y-8">
+        <div className="border border-neutral-200 bg-white p-5 sm:p-10 rounded-lg space-y-8">
           <div className="max-w-3xl space-y-2">
             <span className="text-[11px] font-bold uppercase tracking-widest text-neutral-400">
               Section 4
@@ -320,7 +320,7 @@ export const HomePage: React.FC = () => {
 
       {/* SECTION 5: WHY REALITY MIND CLINIC? */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="border border-neutral-200 bg-white p-8 sm:p-10 rounded-lg space-y-6">
+        <div className="border border-neutral-200 bg-white p-5 sm:p-10 rounded-lg space-y-6">
           <div className="max-w-3xl space-y-2">
             <span className="text-[11px] font-bold uppercase tracking-widest text-neutral-400">
               Section 5
@@ -357,7 +357,7 @@ export const HomePage: React.FC = () => {
 
       {/* SECTION 6: MEET THE THERAPIST */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="border border-neutral-200 bg-white p-8 sm:p-12 rounded-lg space-y-8">
+        <div className="border border-neutral-200 bg-white p-5 sm:p-12 rounded-lg space-y-8">
           <div>
             <span className="text-[11px] font-bold uppercase tracking-widest text-neutral-400">
               Section 6 · Practice Leadership
@@ -436,7 +436,7 @@ export const HomePage: React.FC = () => {
 
       {/* SECTION 7: WORDS AND MOMENTS (PHOTO GALLERY) */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="border border-neutral-200 bg-white p-8 sm:p-12 rounded-lg space-y-6">
+        <div className="border border-neutral-200 bg-white p-5 sm:p-12 rounded-lg space-y-6">
           <div className="border-b border-neutral-100 pb-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div>
               <span className="text-[11px] font-bold uppercase tracking-widest text-neutral-400">
@@ -506,30 +506,30 @@ export const HomePage: React.FC = () => {
       {selectedMoment && (
         <div
           onClick={() => setSelectedMoment(null)}
-          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6"
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="relative max-w-2xl w-full bg-white rounded-xl overflow-hidden shadow-2xl animate-in fade-in zoom-in-95 duration-200"
+            className="relative max-w-2xl w-full bg-white rounded-xl overflow-hidden shadow-2xl animate-in fade-in zoom-in-95 duration-200 max-h-[92vh] flex flex-col"
           >
             <button
               type="button"
               onClick={() => setSelectedMoment(null)}
-              className="absolute top-4 right-4 z-10 w-9 h-9 rounded-full bg-black/70 hover:bg-black text-white flex items-center justify-center transition-colors"
+              className="absolute top-3 right-3 sm:top-4 sm:right-4 z-10 w-9 h-9 rounded-full bg-black/70 hover:bg-black text-white flex items-center justify-center transition-colors"
               aria-label="Close photo preview"
             >
               <X className="w-5 h-5" />
             </button>
 
-            <div className="max-h-[75vh] overflow-hidden bg-neutral-950 flex items-center justify-center">
+            <div className="max-h-[65vh] sm:max-h-[75vh] overflow-hidden bg-neutral-950 flex items-center justify-center">
               <img
                 src={selectedMoment.imageUrl}
                 alt={selectedMoment.title || selectedMoment.date}
-                className="max-h-[75vh] w-auto object-contain"
+                className="max-h-[65vh] sm:max-h-[75vh] w-auto object-contain"
               />
             </div>
 
-            <div className="p-4 sm:p-5 bg-white border-t border-neutral-200 space-y-1 text-center sm:text-left">
+            <div className="p-4 sm:p-5 bg-white border-t border-neutral-200 space-y-1 text-center sm:text-left overflow-y-auto">
               <p className="text-xs sm:text-sm text-neutral-700 italic leading-relaxed font-sans">
                 “{selectedMoment.caption}”
               </p>
@@ -543,7 +543,7 @@ export const HomePage: React.FC = () => {
 
       {/* CLINIC APPOINTMENT CTA BANNER */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="border-2 border-neutral-900 bg-neutral-950 text-white rounded-xl p-8 sm:p-12 flex flex-col md:flex-row items-center justify-between gap-8">
+        <div className="border-2 border-neutral-900 bg-neutral-950 text-white rounded-xl p-6 sm:p-12 flex flex-col md:flex-row items-center justify-between gap-6 sm:gap-8">
           <div className="space-y-3 max-w-xl">
             <span className="text-[11px] uppercase font-mono tracking-widest text-neutral-400">
               Direct Clinical Care

@@ -243,18 +243,18 @@ export const PatientPortal: React.FC = () => {
   });
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6 sm:space-y-8">
       {/* 1. Patient Profile Header Card */}
-      <div className="bg-white border border-neutral-200 rounded-2xl p-6 sm:p-8 shadow-xs relative overflow-hidden">
+      <div className="bg-white border border-neutral-200 rounded-2xl p-4 sm:p-8 shadow-xs relative overflow-hidden">
         <div className="absolute top-0 right-0 w-96 h-96 bg-emerald-50/50 rounded-full blur-3xl -z-10 transform translate-x-32 -translate-y-32"></div>
 
-        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
-          <div className="flex items-center gap-4">
-            <div className="w-16 h-16 rounded-2xl bg-neutral-950 text-white font-serif text-3xl font-bold flex items-center justify-center shrink-0 shadow-md">
+        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-5 sm:gap-6">
+          <div className="flex items-start sm:items-center gap-3 sm:gap-4 min-w-0 w-full">
+            <div className="w-12 h-12 sm:w-16 sm:h-16 rounded-2xl bg-neutral-950 text-white font-serif text-xl sm:text-3xl font-bold flex items-center justify-center shrink-0 shadow-md">
               {currentUser?.name?.charAt(0) || 'P'}
             </div>
-            <div>
-              <div className="flex items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-[10px] font-mono uppercase px-2.5 py-0.5 rounded-full font-bold bg-emerald-100 text-emerald-900 border border-emerald-200">
                   Verified Patient Profile
                 </span>
@@ -262,7 +262,7 @@ export const PatientPortal: React.FC = () => {
                   ID: {currentUser?.id?.slice(0, 10) || 'PAT-101'}
                 </span>
               </div>
-              <h1 className="font-serif text-2xl sm:text-3xl font-bold text-neutral-950 mt-1">
+              <h1 className="font-serif text-xl sm:text-3xl font-bold text-neutral-950 mt-1 truncate">
                 Welcome back, {currentUser?.name || 'Patient'}
               </h1>
               <p className="text-xs text-neutral-600 font-sans mt-0.5">
@@ -272,21 +272,21 @@ export const PatientPortal: React.FC = () => {
           </div>
 
           {/* Quick Action Badges */}
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 w-full lg:w-auto">
             <button
               type="button"
               onClick={() => setBookingModalOpen(true)}
-              className="bg-neutral-950 text-white px-4 py-2.5 rounded-lg text-xs font-semibold uppercase tracking-wider hover:bg-neutral-800 flex items-center gap-2 shadow-xs transition-all"
+              className="flex-1 sm:flex-initial justify-center bg-neutral-950 text-white px-4 py-2.5 rounded-lg text-xs font-semibold uppercase tracking-wider hover:bg-neutral-800 flex items-center gap-2 shadow-xs transition-all whitespace-nowrap"
             >
-              <Calendar className="w-3.5 h-3.5" />
+              <Calendar className="w-3.5 h-3.5 shrink-0" />
               <span>Book Appointment</span>
             </button>
             <button
               type="button"
               onClick={() => setPinModalOpen(true)}
-              className="border border-neutral-300 hover:border-black text-neutral-900 px-4 py-2.5 rounded-lg text-xs font-semibold uppercase tracking-wider flex items-center gap-2 transition-colors"
+              className="flex-1 sm:flex-initial justify-center border border-neutral-300 hover:border-black text-neutral-900 px-4 py-2.5 rounded-lg text-xs font-semibold uppercase tracking-wider flex items-center gap-2 transition-colors whitespace-nowrap"
             >
-              <KeyRound className="w-3.5 h-3.5" />
+              <KeyRound className="w-3.5 h-3.5 shrink-0" />
               <span>Redeem Doctor PIN</span>
             </button>
           </div>
@@ -347,7 +347,7 @@ export const PatientPortal: React.FC = () => {
       </div>
 
       {/* 2. Patient Navigation Tabs */}
-      <div className="flex border-b border-neutral-200 overflow-x-auto gap-2 no-scrollbar">
+      <div className="flex border-b border-neutral-200 overflow-x-auto gap-2 no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0">
         <button
           type="button"
           onClick={() => setActiveTab('prescriptions')}
@@ -699,9 +699,9 @@ export const PatientPortal: React.FC = () => {
             </div>
 
             {/* Visual Animated Breathing Ring */}
-            <div className="py-10 flex flex-col items-center justify-center">
+            <div className="py-8 sm:py-10 flex flex-col items-center justify-center">
               <div
-                className={`w-52 h-52 rounded-full border-4 flex flex-col items-center justify-center transition-all duration-1000 ${
+                className={`w-44 h-44 sm:w-52 sm:h-52 rounded-full border-4 flex flex-col items-center justify-center transition-all duration-1000 ${
                   !isBreathing
                     ? 'border-neutral-200 bg-neutral-50'
                     : breathPhase === 'Inhale'
@@ -818,14 +818,14 @@ export const PatientPortal: React.FC = () => {
               <div className="space-y-2 pt-1 text-xs">
                 <a
                   href="tel:14416"
-                  className="flex items-center justify-between p-2.5 bg-white border border-red-200 rounded-lg font-semibold hover:border-red-400 transition-colors"
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 p-2.5 bg-white border border-red-200 rounded-lg font-semibold hover:border-red-400 transition-colors"
                 >
                   <span>Tele-MANAS Mental Health Helpline</span>
                   <span className="font-mono text-red-700">14416 (Toll-Free)</span>
                 </a>
                 <a
                   href="tel:6005754205"
-                  className="flex items-center justify-between p-2.5 bg-white border border-red-200 rounded-lg font-semibold hover:border-red-400 transition-colors"
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 p-2.5 bg-white border border-red-200 rounded-lg font-semibold hover:border-red-400 transition-colors"
                 >
                   <span>Clinic Direct Helpline (Bijbehara)</span>
                   <span className="font-mono text-neutral-900">+91 6005754205</span>
@@ -889,7 +889,7 @@ export const PatientPortal: React.FC = () => {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-semibold uppercase text-neutral-700 mb-1">
                     Cognitive Distortion
@@ -962,7 +962,7 @@ export const PatientPortal: React.FC = () => {
 
           {/* Right Column: History of Logged Records */}
           <div className="lg:col-span-7 space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
               <h4 className="font-serif text-xl font-bold text-neutral-950">
                 My Clinical Journal Entries ({records.length})
               </h4>
@@ -981,9 +981,9 @@ export const PatientPortal: React.FC = () => {
                 {records.map((r) => (
                   <div
                     key={r.id}
-                    className="bg-white border border-neutral-200 rounded-xl p-5 shadow-xs space-y-3 text-xs"
+                    className="bg-white border border-neutral-200 rounded-xl p-4 sm:p-5 shadow-xs space-y-3 text-xs"
                   >
-                    <div className="flex items-center justify-between border-b border-neutral-100 pb-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 pb-2">
                       <div className="flex items-center gap-2">
                         <span className="text-[10px] font-mono bg-neutral-100 text-neutral-800 px-2 py-0.5 rounded font-bold">
                           {r.date}
@@ -1031,14 +1031,14 @@ export const PatientPortal: React.FC = () => {
       {activeTab === 'appointments' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
           <div className="lg:col-span-8 space-y-5">
-            <div className="flex items-center justify-between border-b border-neutral-200 pb-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-neutral-200 pb-3">
               <h3 className="font-serif text-2xl font-bold text-neutral-950">
                 Scheduled Appointments ({myAppointments.length})
               </h3>
               <button
                 type="button"
                 onClick={() => setBookingModalOpen(true)}
-                className="bg-neutral-950 text-white px-4 py-2 rounded-lg text-xs font-semibold uppercase tracking-wider hover:bg-neutral-800 shadow-xs"
+                className="w-full sm:w-auto bg-neutral-950 text-white px-4 py-2 rounded-lg text-xs font-semibold uppercase tracking-wider hover:bg-neutral-800 shadow-xs"
               >
                 + Book New Session
               </button>
@@ -1142,21 +1142,21 @@ export const PatientPortal: React.FC = () => {
             </p>
 
             <div className="space-y-2 pt-2 text-xs">
-              <div className="flex items-center justify-between p-2.5 bg-neutral-50 rounded-lg">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-0.5 p-2.5 bg-neutral-50 rounded-lg">
                 <span className="text-neutral-600">Clinic Location:</span>
                 <strong className="text-neutral-900">Tak Mohalla Road, Bijbehara</strong>
               </div>
-              <div className="flex items-center justify-between p-2.5 bg-neutral-50 rounded-lg">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-0.5 p-2.5 bg-neutral-50 rounded-lg">
                 <span className="text-neutral-600">Direct Consultation Phone:</span>
                 <strong className="text-neutral-900 font-mono">+91 6005754205</strong>
               </div>
-              <div className="flex items-center justify-between p-2.5 bg-neutral-50 rounded-lg">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-0.5 p-2.5 bg-neutral-50 rounded-lg">
                 <span className="text-neutral-600">Hours:</span>
                 <strong className="text-neutral-900">Mon - Sat: 10:00 AM - 6:00 PM</strong>
               </div>
             </div>
 
-            <div className="pt-2 flex gap-2">
+            <div className="pt-2 flex flex-col sm:flex-row gap-2">
               <a
                 href="https://wa.me/916005754205"
                 target="_blank"
@@ -1339,12 +1339,12 @@ export const PatientPortal: React.FC = () => {
               />
             </div>
 
-            <div className="p-3 bg-neutral-50 border border-neutral-100 rounded-xl space-y-1 text-neutral-600">
-              <div className="flex items-center justify-between text-[11px]">
+            <div className="p-3 bg-neutral-50 border border-neutral-100 rounded-xl space-y-1.5 text-neutral-600">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-0.5 text-[11px]">
                 <span>Patient Account ID:</span>
-                <span className="font-mono text-neutral-900 font-bold">{currentUser?.id || 'PAT-LOCAL'}</span>
+                <span className="font-mono text-neutral-900 font-bold break-all">{currentUser?.id || 'PAT-LOCAL'}</span>
               </div>
-              <div className="flex items-center justify-between text-[11px]">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-0.5 text-[11px]">
                 <span>Account Role:</span>
                 <span className="font-bold text-neutral-900 capitalize">{currentUser?.role || 'patient'}</span>
               </div>

@@ -39,7 +39,17 @@ export const Navbar: React.FC = () => {
   const [notifDropdownOpen, setNotifDropdownOpen] = useState(false);
   const [userDropdownOpen, setUserDropdownOpen] = useState(false);
 
-  const unreadCount = notifications.filter((n) => !n.read).length;
+  const visibleNotifications = notifications.filter((n) => {
+    if (isAdmin) return true;
+    if (n.title === 'New Patient Booking' || n.userId === '32d5ebbd-476a-4199-b9fe-4c2410ffa230') {
+      return false;
+    }
+    if (n.userId === 'all' || n.userId === 'guest') return true;
+    if (currentUser?.id && n.userId === currentUser.id) return true;
+    return false;
+  });
+
+  const unreadCount = visibleNotifications.filter((n) => !n.read).length;
   const isActive = (path: string) => location.pathname === path;
 
   // Uniform clinical navigation links
@@ -55,24 +65,26 @@ export const Navbar: React.FC = () => {
     <>
       {/* 1. Top Clinical Announcement Strip */}
       <div className="bg-[#121212] text-neutral-300 text-xs border-b border-neutral-800">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-9 flex items-center justify-between">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 min-h-9 py-1.5 sm:py-0 flex items-center justify-between gap-2 sm:gap-4">
           {/* Location & Practice Note */}
-          <div className="flex items-center gap-2 text-neutral-300 text-[11px] font-medium">
+          <div className="flex items-center gap-1.5 sm:gap-2 text-neutral-300 text-[10px] sm:text-[11px] font-medium min-w-0">
             <MapPin className="w-3 h-3 text-neutral-400 shrink-0" />
-            <span>Tak Mohalla Road, Bijbehara, Anantnag — 192124</span>
-            <span className="hidden md:inline text-neutral-600">|</span>
-            <span className="hidden md:inline text-neutral-400">
+            <span className="truncate sm:whitespace-normal">
+              Tak Mohalla Road, Bijbehara<span className="hidden sm:inline">, Anantnag — 192124</span>
+            </span>
+            <span className="hidden md:inline text-neutral-600 shrink-0">|</span>
+            <span className="hidden md:inline text-neutral-400 truncate">
               Psychological Consultation & Patient Guidance
             </span>
           </div>
 
           {/* Quick Helplines & Role Portal Switcher */}
-          <div className="flex items-center gap-4 text-[11px]">
+          <div className="flex items-center gap-3 sm:gap-4 text-[10px] sm:text-[11px] shrink-0">
             <a
               href="tel:6005754205"
-              className="flex items-center gap-1.5 text-neutral-300 hover:text-white transition-colors font-medium"
+              className="flex items-center gap-1 sm:gap-1.5 text-neutral-300 hover:text-white transition-colors font-medium whitespace-nowrap"
             >
-              <Phone className="w-3 h-3 text-neutral-400" />
+              <Phone className="w-3 h-3 text-neutral-400 shrink-0" />
               <span>+91 6005754205</span>
             </a>
 
@@ -82,7 +94,7 @@ export const Navbar: React.FC = () => {
               href="https://wa.me/916005754205"
               target="_blank"
               rel="noopener noreferrer"
-              className="hidden sm:flex items-center gap-1 text-emerald-400 hover:text-emerald-300 transition-colors font-medium"
+              className="hidden sm:flex items-center gap-1 text-emerald-400 hover:text-emerald-300 transition-colors font-medium whitespace-nowrap"
             >
               <MessageCircle className="w-3 h-3" />
               <span>WhatsApp Booking</span>
@@ -93,12 +105,12 @@ export const Navbar: React.FC = () => {
 
       {/* 2. Main Navigation Header */}
       <header className="sticky top-0 z-40 bg-white/98 backdrop-blur-md border-b border-neutral-200 shadow-xs">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between h-20">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
+          <div className="flex items-center justify-between h-16 sm:h-20 gap-2">
             {/* Left: ONLY THE LOGO ICON */}
             <Link
               to="/"
-              className="shrink-0 flex items-center pr-4 xl:pr-6 focus:outline-hidden group"
+              className="shrink-0 flex items-center pr-2 sm:pr-4 xl:pr-6 focus:outline-hidden group"
               title="Reality Mind Clinic"
             >
               <ClinicLogo size="md" showWordmark={false} />
@@ -188,17 +200,17 @@ export const Navbar: React.FC = () => {
                         Clinic Notifications
                       </span>
                       <span className="text-[10px] text-neutral-500">
-                        {notifications.length} updates
+                        {visibleNotifications.length} updates
                       </span>
                     </div>
 
                     <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-                      {notifications.length === 0 ? (
+                      {visibleNotifications.length === 0 ? (
                         <p className="text-xs text-neutral-400 py-3 text-center">
                           No notifications at present.
                         </p>
                       ) : (
-                        notifications.map((n) => (
+                        visibleNotifications.map((n) => (
                           <div
                             key={n.id}
                             onClick={() => markNotificationAsRead(n.id)}
@@ -337,39 +349,114 @@ export const Navbar: React.FC = () => {
             </div>
 
             {/* Mobile Actions */}
-            <div className="flex lg:hidden items-center gap-2">
+            <div className="flex lg:hidden items-center gap-1.5 sm:gap-2">
               {currentUser ? (
                 <button
                   type="button"
-                  onClick={() => openAuthModal('signin')}
-                  className="h-9 px-2.5 border border-neutral-300 rounded text-neutral-800 text-xs font-semibold flex items-center gap-1"
+                  onClick={() => {
+                    setNotifDropdownOpen(false);
+                    openAuthModal('signin');
+                  }}
+                  className="h-9 px-2 sm:px-2.5 border border-neutral-300 rounded text-neutral-800 text-xs font-semibold flex items-center gap-1 max-w-[100px]"
                 >
-                  <UserIcon className="w-3.5 h-3.5" />
-                  <span className="text-[10px] font-mono">{currentUser.name.split(' ')[0]}</span>
+                  <UserIcon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="text-[10px] font-mono truncate">{currentUser.name.split(' ')[0]}</span>
                 </button>
               ) : (
                 <button
                   type="button"
-                  onClick={() => openAuthModal('signin')}
-                  className="h-9 px-2.5 border border-neutral-300 rounded text-neutral-800 text-xs font-semibold flex items-center gap-1"
+                  onClick={() => {
+                    setNotifDropdownOpen(false);
+                    openAuthModal('signin');
+                  }}
+                  className="h-9 px-2 sm:px-2.5 border border-neutral-300 rounded text-neutral-800 text-xs font-semibold flex items-center gap-1"
                 >
-                  <LogIn className="w-3.5 h-3.5" />
+                  <LogIn className="w-3.5 h-3.5 shrink-0" />
                   <span>Login</span>
                 </button>
               )}
 
+              {/* Mobile Notification Bell */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setNotifDropdownOpen(!notifDropdownOpen);
+                  }}
+                  className="h-9 w-9 border border-neutral-200 rounded flex items-center justify-center text-neutral-700 hover:bg-neutral-100 transition-colors relative"
+                  aria-label="Clinical notifications"
+                >
+                  <Bell className="w-4 h-4" />
+                  {unreadCount > 0 && (
+                    <span className="absolute -top-1 -right-1 w-4 h-4 bg-neutral-900 text-white text-[9px] font-bold rounded-full flex items-center justify-center">
+                      {unreadCount}
+                    </span>
+                  )}
+                </button>
+
+                {notifDropdownOpen && (
+                  <div className="fixed right-3 left-3 top-[6.25rem] sm:left-auto sm:right-4 sm:w-80 bg-white border border-neutral-200 shadow-xl rounded-lg p-3 z-50 animate-in fade-in zoom-in-95">
+                    <div className="flex items-center justify-between border-b border-neutral-100 pb-2 mb-2">
+                      <span className="text-xs font-bold uppercase tracking-wider text-neutral-800">
+                        Clinic Notifications
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setNotifDropdownOpen(false)}
+                        className="text-[11px] font-semibold text-neutral-500 hover:text-black"
+                      >
+                        Close
+                      </button>
+                    </div>
+
+                    <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                      {visibleNotifications.length === 0 ? (
+                        <p className="text-xs text-neutral-400 py-3 text-center">
+                          No notifications at present.
+                        </p>
+                      ) : (
+                        visibleNotifications.map((n) => (
+                          <div
+                            key={n.id}
+                            onClick={() => markNotificationAsRead(n.id)}
+                            className={`p-2 rounded text-xs transition-colors cursor-pointer ${
+                              n.read
+                                ? 'bg-neutral-50 text-neutral-600'
+                                : 'bg-neutral-100/70 border-l-2 border-black text-neutral-900 font-medium'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between text-[10px] text-neutral-500 mb-0.5">
+                              <span>{n.title}</span>
+                              <span>{n.date}</span>
+                            </div>
+                            <p className="text-xs leading-relaxed">{n.message}</p>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <button
                 type="button"
-                onClick={() => setBookingModalOpen(true)}
-                className="h-9 px-3 bg-neutral-950 text-white rounded text-xs font-semibold uppercase tracking-wider"
+                onClick={() => {
+                  setNotifDropdownOpen(false);
+                  setBookingModalOpen(true);
+                }}
+                className="h-9 px-2.5 sm:px-3 bg-neutral-950 text-white rounded text-[11px] sm:text-xs font-semibold uppercase tracking-wider whitespace-nowrap"
               >
                 Book
               </button>
 
               <button
                 type="button"
-                onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-                className="h-9 w-9 border border-neutral-200 rounded flex items-center justify-center text-neutral-900 hover:bg-neutral-100"
+                onClick={() => {
+                  setNotifDropdownOpen(false);
+                  setMobileMenuOpen(!mobileMenuOpen);
+                }}
+                className="h-9 w-9 border border-neutral-200 rounded flex items-center justify-center text-neutral-900 hover:bg-neutral-100 shrink-0"
                 aria-label="Toggle navigation"
               >
                 {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
@@ -380,7 +467,7 @@ export const Navbar: React.FC = () => {
 
         {/* Mobile Navigation Drawer */}
         {mobileMenuOpen && (
-          <div className="lg:hidden border-t border-neutral-200 bg-white px-5 pt-3 pb-6 space-y-4">
+          <div className="lg:hidden border-t border-neutral-200 bg-white px-4 sm:px-5 pt-3 pb-6 space-y-4 max-h-[calc(100vh-5rem)] overflow-y-auto shadow-lg">
             {/* Links */}
             <nav className="flex flex-col space-y-2 text-sm font-semibold text-neutral-800">
               {navLinks.map((link) => (
