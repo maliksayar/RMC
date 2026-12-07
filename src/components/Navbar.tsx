@@ -22,15 +22,16 @@ import { ClinicLogo } from './ClinicLogo';
 
 export const Navbar: React.FC = () => {
   const {
-    role,
     isAdmin,
     currentUser,
+    localBookingIds,
     notifications,
     markNotificationAsRead,
+    markAllNotificationsAsRead,
+    clearNotifications,
     setBookingModalOpen,
     openAuthModal,
-    logout,
-    isSupabaseLive
+    logout
   } = useApp();
 
   const location = useLocation();
@@ -40,17 +41,113 @@ export const Navbar: React.FC = () => {
   const [userDropdownOpen, setUserDropdownOpen] = useState(false);
 
   const visibleNotifications = notifications.filter((n) => {
-    if (isAdmin) return true;
+    if (isAdmin) {
+      return (
+        n.title === 'New Patient Booking' ||
+        n.userId === '32d5ebbd-476a-4199-b9fe-4c2410ffa230' ||
+        n.userId === 'all'
+      );
+    }
     if (n.title === 'New Patient Booking' || n.userId === '32d5ebbd-476a-4199-b9fe-4c2410ffa230') {
       return false;
     }
     if (n.userId === 'all' || n.userId === 'guest') return true;
     if (currentUser?.id && n.userId === currentUser.id) return true;
+    if (currentUser?.email && n.userId?.toLowerCase() === currentUser.email.toLowerCase()) return true;
+    if (localBookingIds.includes(n.userId) || localBookingIds.includes(n.id)) return true;
     return false;
   });
 
   const unreadCount = visibleNotifications.filter((n) => !n.read).length;
   const isActive = (path: string) => location.pathname === path;
+
+  const handleNotificationClick = (n: (typeof visibleNotifications)[number]) => {
+    markNotificationAsRead(n.id);
+    setNotifDropdownOpen(false);
+    setMobileMenuOpen(false);
+    if (isAdmin) {
+      navigate(n.type === 'appointment' ? '/admin?tab=appointments' : '/admin?tab=broadcast');
+    } else if (currentUser) {
+      const targetTab =
+        n.type === 'appointment'
+          ? 'appointments'
+          : n.type === 'pin'
+          ? 'prescriptions'
+          : 'notifications';
+      navigate(`/patient-portal?tab=${targetTab}`);
+    }
+  };
+
+  const renderNotificationsContent = (isMobilePopup: boolean) => (
+    <>
+      <div className="flex items-center justify-between border-b border-neutral-100 pb-2 mb-2 gap-2">
+        <div className="min-w-0">
+          <span className="text-xs font-bold uppercase tracking-wider text-neutral-800 block">
+            Clinic Notifications
+          </span>
+          <span className="text-[10px] text-neutral-500">
+            {unreadCount > 0 ? `${unreadCount} unread` : `${visibleNotifications.length} updates`}
+          </span>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          {unreadCount > 0 && (
+            <button
+              type="button"
+              onClick={() => markAllNotificationsAsRead(visibleNotifications.map((n) => n.id))}
+              className="text-[10px] font-semibold text-neutral-700 hover:text-black underline"
+            >
+              Mark read
+            </button>
+          )}
+          {visibleNotifications.length > 0 && (
+            <button
+              type="button"
+              onClick={() => clearNotifications(visibleNotifications.map((n) => n.id))}
+              className="text-[10px] font-semibold text-neutral-400 hover:text-red-600"
+            >
+              Clear
+            </button>
+          )}
+          {isMobilePopup && (
+            <button
+              type="button"
+              onClick={() => setNotifDropdownOpen(false)}
+              className="text-[11px] font-semibold text-neutral-500 hover:text-black ml-1"
+            >
+              Close
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+        {visibleNotifications.length === 0 ? (
+          <p className="text-xs text-neutral-400 py-4 text-center">
+            No notifications at present.
+          </p>
+        ) : (
+          visibleNotifications.map((n) => (
+            <button
+              key={n.id}
+              type="button"
+              onClick={() => handleNotificationClick(n)}
+              className={`w-full text-left p-2.5 rounded text-xs transition-colors cursor-pointer block ${
+                n.read
+                  ? 'bg-neutral-50 text-neutral-600 hover:bg-neutral-100'
+                  : 'bg-emerald-50/70 border-l-2 border-emerald-700 text-neutral-900 font-medium hover:bg-emerald-50'
+              }`}
+            >
+              <div className="flex items-center justify-between text-[10px] text-neutral-500 mb-0.5 gap-2">
+                <span className="font-semibold text-neutral-800 truncate">{n.title}</span>
+                <span className="shrink-0">{n.date}</span>
+              </div>
+              <p className="text-xs leading-relaxed">{n.message}</p>
+            </button>
+          ))
+        )}
+      </div>
+    </>
+  );
 
   // Uniform clinical navigation links
   const navLinks = [
@@ -194,42 +291,16 @@ export const Navbar: React.FC = () => {
 
                 {/* Notifications Popup */}
                 {notifDropdownOpen && (
-                  <div className="absolute right-0 mt-2 w-80 bg-white border border-neutral-200 shadow-xl rounded-md p-3 z-50 animate-in fade-in zoom-in-95">
-                    <div className="flex items-center justify-between border-b border-neutral-100 pb-2 mb-2">
-                      <span className="text-xs font-bold uppercase tracking-wider text-neutral-800">
-                        Clinic Notifications
-                      </span>
-                      <span className="text-[10px] text-neutral-500">
-                        {visibleNotifications.length} updates
-                      </span>
+                  <>
+                    <div
+                      className="fixed inset-0 z-40"
+                      onClick={() => setNotifDropdownOpen(false)}
+                      aria-hidden="true"
+                    />
+                    <div className="absolute right-0 mt-2 w-80 bg-white border border-neutral-200 shadow-xl rounded-md p-3 z-50 animate-in fade-in zoom-in-95">
+                      {renderNotificationsContent(false)}
                     </div>
-
-                    <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-                      {visibleNotifications.length === 0 ? (
-                        <p className="text-xs text-neutral-400 py-3 text-center">
-                          No notifications at present.
-                        </p>
-                      ) : (
-                        visibleNotifications.map((n) => (
-                          <div
-                            key={n.id}
-                            onClick={() => markNotificationAsRead(n.id)}
-                            className={`p-2 rounded text-xs transition-colors cursor-pointer ${
-                              n.read
-                                ? 'bg-neutral-50 text-neutral-600'
-                                : 'bg-neutral-100/70 border-l-2 border-black text-neutral-900 font-medium'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between text-[10px] text-neutral-500 mb-0.5">
-                              <span>{n.title}</span>
-                              <span>{n.date}</span>
-                            </div>
-                            <p className="text-xs leading-relaxed">{n.message}</p>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
+                  </>
                 )}
               </div>
 
@@ -396,46 +467,16 @@ export const Navbar: React.FC = () => {
                 </button>
 
                 {notifDropdownOpen && (
-                  <div className="fixed right-3 left-3 top-[6.25rem] sm:left-auto sm:right-4 sm:w-80 bg-white border border-neutral-200 shadow-xl rounded-lg p-3 z-50 animate-in fade-in zoom-in-95">
-                    <div className="flex items-center justify-between border-b border-neutral-100 pb-2 mb-2">
-                      <span className="text-xs font-bold uppercase tracking-wider text-neutral-800">
-                        Clinic Notifications
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setNotifDropdownOpen(false)}
-                        className="text-[11px] font-semibold text-neutral-500 hover:text-black"
-                      >
-                        Close
-                      </button>
+                  <>
+                    <div
+                      className="fixed inset-0 z-40"
+                      onClick={() => setNotifDropdownOpen(false)}
+                      aria-hidden="true"
+                    />
+                    <div className="fixed right-3 left-3 top-[6.25rem] sm:left-auto sm:right-4 sm:w-80 bg-white border border-neutral-200 shadow-xl rounded-lg p-3 z-50 animate-in fade-in zoom-in-95">
+                      {renderNotificationsContent(true)}
                     </div>
-
-                    <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-                      {visibleNotifications.length === 0 ? (
-                        <p className="text-xs text-neutral-400 py-3 text-center">
-                          No notifications at present.
-                        </p>
-                      ) : (
-                        visibleNotifications.map((n) => (
-                          <div
-                            key={n.id}
-                            onClick={() => markNotificationAsRead(n.id)}
-                            className={`p-2 rounded text-xs transition-colors cursor-pointer ${
-                              n.read
-                                ? 'bg-neutral-50 text-neutral-600'
-                                : 'bg-neutral-100/70 border-l-2 border-black text-neutral-900 font-medium'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between text-[10px] text-neutral-500 mb-0.5">
-                              <span>{n.title}</span>
-                              <span>{n.date}</span>
-                            </div>
-                            <p className="text-xs leading-relaxed">{n.message}</p>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
+                  </>
                 )}
               </div>
 

@@ -21,6 +21,7 @@ import { InterventionPlayerModal } from './components/InterventionPlayerModal';
 import { ArticleModal } from './components/ArticleModal';
 import { AuthModal } from './components/AuthModal';
 import { ProtectedRoute } from './components/ProtectedRoute';
+import { RealtimeToast } from './components/RealtimeToast';
 
 // Dynamic role-based router for generic /portal or /dashboard paths
 const RolePortalRedirect: React.FC = () => {
@@ -99,12 +100,13 @@ export const AppContent: React.FC = () => {
 
       <Footer />
 
-      {/* Global Clinical Interactive Modals */}
+      {/* Global Clinical Interactive Modals & Real-Time Alerts */}
       <PinUnlockModal />
       <BookingModal />
       <InterventionPlayerModal />
       <ArticleModal />
       <AuthModal />
+      <RealtimeToast />
     </div>
   );
 };

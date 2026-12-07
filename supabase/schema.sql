@@ -84,6 +84,22 @@ CREATE TABLE IF NOT EXISTS public.appointments (
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+-- Safe idempotent column upgrades if appointments table already existed with older constraints
+ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS service TEXT DEFAULT 'Psychotherapy';
+ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS treatment_area TEXT DEFAULT 'General Consultation';
+ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS notes TEXT;
+ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
+DO $$
+BEGIN
+  ALTER TABLE public.appointments ALTER COLUMN patient_id TYPE TEXT USING patient_id::text;
+EXCEPTION WHEN OTHERS THEN
+  NULL;
+END $$;
+ALTER TABLE public.appointments ALTER COLUMN patient_id DROP NOT NULL;
+ALTER TABLE public.appointments ALTER COLUMN treatment_area DROP NOT NULL;
+ALTER TABLE public.appointments ALTER COLUMN treatment_area SET DEFAULT 'General Consultation';
+ALTER TABLE public.appointments ALTER COLUMN service SET DEFAULT 'Psychotherapy';
+
 ALTER TABLE public.appointments ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Anyone can book an appointment" ON public.appointments;
@@ -92,7 +108,8 @@ CREATE POLICY "Anyone can book an appointment"
   WITH CHECK (true);
 
 DROP POLICY IF EXISTS "Appointments are viewable by all authenticated users" ON public.appointments;
-CREATE POLICY "Appointments are viewable by all authenticated users"
+DROP POLICY IF EXISTS "Appointments are viewable by everyone" ON public.appointments;
+CREATE POLICY "Appointments are viewable by everyone"
   ON public.appointments FOR SELECT
   USING (true);
 
@@ -252,6 +269,37 @@ CREATE POLICY "Allow managing moments"
   USING (true);
 
 
+-- 9. Enable Real-Time Sync for Appointments, Notifications, Interventions, PINs, Articles & Moments
+ALTER TABLE public.appointments REPLICA IDENTITY FULL;
+ALTER TABLE public.notifications REPLICA IDENTITY FULL;
+ALTER TABLE public.interventions REPLICA IDENTITY FULL;
+ALTER TABLE public.access_pins REPLICA IDENTITY FULL;
+ALTER TABLE public.articles REPLICA IDENTITY FULL;
+ALTER TABLE public.moments REPLICA IDENTITY FULL;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'appointments') THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.appointments;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'notifications') THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.notifications;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'interventions') THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.interventions;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'access_pins') THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.access_pins;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'articles') THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.articles;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'moments') THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.moments;
+  END IF;
+END $$;
+
+
 -- ==============================================================================
--- SCHEMA READY: ALL VIDEOS, ARTICLES, MOMENTS, APPOINTMENTS AND PINS ARE MANAGED DYNAMICALLY
+-- SCHEMA READY: ALL VIDEOS, ARTICLES, MOMENTS, APPOINTMENTS, NOTIFICATIONS AND PINS SYNC IN REAL TIME
 -- ==============================================================================

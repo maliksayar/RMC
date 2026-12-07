@@ -7,10 +7,13 @@ import {
   MapPin,
   Sparkles,
   ArrowRight,
-  Loader2
+  Loader2,
+  MessageCircle,
+  AlertCircle
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { ClinicService } from '../types';
+import { buildDoctorBookingWhatsAppUrl } from '../lib/whatsappUtils';
 import confetti from 'canvas-confetti';
 
 export const BookingModal: React.FC = () => {
@@ -29,6 +32,7 @@ export const BookingModal: React.FC = () => {
   const [phone, setPhone] = useState(currentUser?.phone || '');
   const [email, setEmail] = useState(currentUser?.email || '');
   const [notes, setNotes] = useState('');
+  const [notifyDoctorWhatsApp, setNotifyDoctorWhatsApp] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [bookedDetails, setBookedDetails] = useState<any>(null);
 
@@ -76,6 +80,15 @@ export const BookingModal: React.FC = () => {
 
       setBookedDetails(created);
       setStep('success');
+
+      if (notifyDoctorWhatsApp) {
+        try {
+          const waUrl = buildDoctorBookingWhatsAppUrl(created);
+          window.open(waUrl, '_blank', 'noopener,noreferrer');
+        } catch {
+          // Confirmation screen provides an explicit WhatsApp tap button if popups are blocked
+        }
+      }
 
       confetti({
         particleCount: 50,
@@ -125,7 +138,7 @@ export const BookingModal: React.FC = () => {
         {/* Scrollable Body */}
         <div className="p-4 sm:p-6 overflow-y-auto space-y-5">
           {step === 'success' && bookedDetails ? (
-            <div className="text-center py-6 space-y-5">
+            <div className="text-center py-4 sm:py-6 space-y-5">
               <div className="w-16 h-16 bg-neutral-950 text-white rounded-full flex items-center justify-center mx-auto shadow-md">
                 <CheckCircle2 className="w-9 h-9" />
               </div>
@@ -139,20 +152,34 @@ export const BookingModal: React.FC = () => {
                 </p>
               </div>
 
+              {bookedDetails._cloudSynced === false ? (
+                <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 text-left flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <span>
+                    Saved on this device, but cloud sync could not confirm immediately ({bookedDetails._syncError || 'network pending'}). Please tap <strong>Notify Doctor on WhatsApp</strong> below so Yehya Hassan receives it immediately.
+                  </span>
+                </div>
+              ) : (
+                <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-[11px] text-emerald-800 font-medium inline-flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Synced live to Doctor Yehya Hassan&apos;s Admin Panel</span>
+                </div>
+              )}
+
               <div className="bg-neutral-50 border border-neutral-200 rounded-lg p-4 text-left space-y-2 text-xs">
-                <div className="flex justify-between border-b border-neutral-200 pb-1.5 font-mono">
+                <div className="flex justify-between gap-2 border-b border-neutral-200 pb-1.5 font-mono">
                   <span className="text-neutral-500">Appointment ID:</span>
                   <span className="font-bold text-neutral-900">{bookedDetails.id}</span>
                 </div>
-                <div className="flex justify-between border-b border-neutral-200 pb-1.5">
-                  <span className="text-neutral-500">Format:</span>
-                  <span className="font-semibold text-neutral-900">
+                <div className="flex justify-between gap-2 border-b border-neutral-200 pb-1.5">
+                  <span className="text-neutral-500 shrink-0">Format:</span>
+                  <span className="font-semibold text-neutral-900 text-right">
                     {bookedDetails.type === 'offline' ? 'In-Clinic (Tak Mohalla Rd, Bijbehara)' : 'Online Video Consultation'}
                   </span>
                 </div>
-                <div className="flex justify-between pt-0.5">
-                  <span className="text-neutral-500">Schedule:</span>
-                  <span className="font-bold text-neutral-900">{bookedDetails.date} at {bookedDetails.timeSlot}</span>
+                <div className="flex justify-between gap-2 pt-0.5">
+                  <span className="text-neutral-500 shrink-0">Schedule:</span>
+                  <span className="font-bold text-neutral-900 text-right">{bookedDetails.date} at {bookedDetails.timeSlot}</span>
                 </div>
               </div>
 
@@ -165,12 +192,13 @@ export const BookingModal: React.FC = () => {
 
               <div className="flex flex-col sm:flex-row gap-3 pt-2">
                 <a
-                  href={`https://wa.me/916005754205?text=Hello%20Reality%20Mind%20Clinic,%20I%20have%20booked%20appointment%20${bookedDetails.id}%20for%20${bookedDetails.patientName}%20on%20${bookedDetails.date}`}
+                  href={buildDoctorBookingWhatsAppUrl(bookedDetails)}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex-1 bg-neutral-900 text-white py-2.5 rounded font-semibold text-xs uppercase tracking-wider hover:bg-neutral-800 text-center transition-colors"
+                  className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 px-4 rounded font-semibold text-xs uppercase tracking-wider text-center transition-colors flex items-center justify-center gap-2 shadow-xs"
                 >
-                  Send Confirmation to WhatsApp
+                  <MessageCircle className="w-4 h-4 shrink-0" />
+                  <span>Notify Doctor on WhatsApp</span>
                 </a>
                 <button
                   type="button"
@@ -309,6 +337,21 @@ export const BookingModal: React.FC = () => {
                     className="w-full text-xs p-2.5 border border-neutral-300 rounded focus:border-black focus:outline-hidden resize-none"
                   ></textarea>
                 </div>
+
+                <label className="flex items-start gap-2.5 p-2.5 bg-emerald-50/70 border border-emerald-200 rounded-lg cursor-pointer text-xs text-emerald-950">
+                  <input
+                    type="checkbox"
+                    checked={notifyDoctorWhatsApp}
+                    onChange={(e) => setNotifyDoctorWhatsApp(e.target.checked)}
+                    className="mt-0.5 accent-emerald-700 shrink-0"
+                  />
+                  <span>
+                    <strong className="font-semibold">Also notify Doctor Yehya Hassan on WhatsApp</strong>{' '}
+                    <span className="text-emerald-800/80 block text-[11px]">
+                      Opens pre-filled booking confirmation on WhatsApp (+91 6005754205) right after saving.
+                    </span>
+                  </span>
+                </label>
               </div>
 
               <div className="pt-2">

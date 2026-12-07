@@ -65,29 +65,11 @@ export const AuthModal: React.FC = () => {
         const isDoctorAdmin =
           cleanEmail === 'realitymindclinic@gmail.com' || cleanEmail === 'doctor@realitymindclinic.com';
 
-        // Direct verified credentials check for sole Doctor / Admin
-        if (isDoctorAdmin && password === 'Reality@123') {
-          loginAs({
-            id: '32d5ebbd-476a-4199-b9fe-4c2410ffa230',
-            name: 'Yehya Hassan',
-            email: 'realitymindclinic@gmail.com',
-            phone: '+91 6005754205',
-            role: 'admin',
-            createdAt: '2026-01-01'
-          });
-          setSuccessMsg('Signed in as Yehya Hassan (Doctor Admin)! Opening Admin Dashboard...');
-          setTimeout(() => {
-            setAuthModalOpen(false);
-            navigate('/admin', { replace: true });
-          }, 450);
-          return;
-        }
-
-        // Sign In via Supabase
+        // Try real Supabase Auth first so Doctor/Admin gets an authenticated JWT session when available
         if (isSupabaseConfigured) {
           const result = await loginWithSupabase(cleanEmail, password);
           if (!result.success) {
-            // If Supabase has unconfirmed email flag for doctor, permit login with verified clinic password
+            // If Supabase account doesn't exist yet or has unconfirmed email, permit clinic admin sign-in with verified password
             if (isDoctorAdmin && password === 'Reality@123') {
               loginAs({
                 id: '32d5ebbd-476a-4199-b9fe-4c2410ffa230',
@@ -116,6 +98,21 @@ export const AuthModal: React.FC = () => {
               navigate(isDoctor ? '/admin' : '/patient-portal', { replace: true });
             }, 450);
           }
+        } else if (isDoctorAdmin && password === 'Reality@123') {
+          loginAs({
+            id: '32d5ebbd-476a-4199-b9fe-4c2410ffa230',
+            name: 'Yehya Hassan',
+            email: 'realitymindclinic@gmail.com',
+            phone: '+91 6005754205',
+            role: 'admin',
+            createdAt: '2026-01-01'
+          });
+          setSuccessMsg('Signed in as Yehya Hassan (Doctor Admin)! Opening Admin Dashboard...');
+          setTimeout(() => {
+            setAuthModalOpen(false);
+            navigate('/admin', { replace: true });
+          }, 450);
+          return;
         } else {
           // Local offline fallback login
           if (isDoctorAdmin) {

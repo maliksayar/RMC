@@ -7,11 +7,13 @@ import {
   Lock,
   Unlock,
   ShieldCheck,
-  Sparkles
+  Sparkles,
+  MessageCircle
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { useApp } from '../context/AppContext';
 import { useNavigate } from 'react-router-dom';
+import { buildPatientGeneralWhatsAppUrl } from '../lib/whatsappUtils';
 
 export const PinUnlockModal: React.FC = () => {
   const {
@@ -20,7 +22,8 @@ export const PinUnlockModal: React.FC = () => {
     verifyAndUnlockPin,
     activeUnlockedPin,
     pins,
-    unlockedVideoIds
+    unlockedVideoIds,
+    currentUser
   } = useApp();
 
   const navigate = useNavigate();
@@ -232,8 +235,21 @@ export const PinUnlockModal: React.FC = () => {
         </div>
 
         {/* Footer */}
-        <div className="bg-neutral-50 px-4 sm:px-6 py-3 border-t border-neutral-100 flex flex-col sm:flex-row items-center justify-between gap-1 text-[11px] text-neutral-500 shrink-0 text-center sm:text-left">
-          <span>Need your PIN? Contact 6005754205</span>
+        <div className="bg-neutral-50 px-4 sm:px-6 py-3 border-t border-neutral-100 flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-neutral-500 shrink-0 text-center sm:text-left">
+          <a
+            href={buildPatientGeneralWhatsAppUrl({
+              patientName: currentUser?.name,
+              patientPhone: currentUser?.phone,
+              topic: 'Prescription PIN Request',
+              message: 'Hello Yehya Hassan, could you share or refresh my Video Intervention Access PIN?'
+            })}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 text-emerald-700 hover:text-emerald-900 font-semibold"
+          >
+            <MessageCircle className="w-3.5 h-3.5" />
+            <span>Need a PIN? Request Doctor on WhatsApp</span>
+          </a>
           <span className="font-mono">RMC Secure Auth</span>
         </div>
       </div>

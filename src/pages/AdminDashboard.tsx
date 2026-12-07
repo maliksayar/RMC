@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   ShieldCheck,
   Users,
@@ -37,24 +37,76 @@ import {
   UploadCloud,
   X,
   RefreshCw,
-  User as UserIcon
+  User as UserIcon,
+  Volume2,
+  VolumeX
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { Appointment, AccessPin, InterventionVideo, BlogArticle, ClinicService, TreatmentArea } from '../types';
 import { cloudinaryService, isCloudinaryConfigured } from '../lib/cloudinaryService';
 import { parseVideoSource, isValidVideoUrl, DEFAULT_VIDEO_THUMBNAIL } from '../lib/videoUtils';
 import { VideoSourceSelector } from '../components/VideoSourceSelector';
+import {
+  buildDoctorToPatientWhatsAppUrl,
+  buildDoctorBookingWhatsAppUrl,
+  buildDoctorPinWhatsAppUrl,
+  buildClinicBroadcastWhatsAppUrl
+} from '../lib/whatsappUtils';
+
+type AdminTab =
+  | 'overview'
+  | 'appointments'
+  | 'pins'
+  | 'videos'
+  | 'articles'
+  | 'moments'
+  | 'broadcast'
+  | 'profile';
+
+const VALID_ADMIN_TABS = new Set<AdminTab>([
+  'overview',
+  'appointments',
+  'pins',
+  'videos',
+  'articles',
+  'moments',
+  'broadcast',
+  'profile'
+]);
+
+const SUPABASE_APPOINTMENT_FIX_SQL = `-- Run in Supabase Dashboard -> SQL Editor if appointments fail to sync:
+CREATE TABLE IF NOT EXISTS public.appointments (
+  id TEXT PRIMARY KEY, patient_id TEXT, patient_name TEXT NOT NULL, patient_phone TEXT NOT NULL,
+  patient_email TEXT NOT NULL, service TEXT NOT NULL DEFAULT 'Psychotherapy',
+  treatment_area TEXT DEFAULT 'General Consultation', type TEXT NOT NULL,
+  date TEXT NOT NULL, time_slot TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'confirmed',
+  notes TEXT, created_at TIMESTAMPTZ DEFAULT NOW()
+);
+ALTER TABLE public.appointments ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Anyone can book an appointment" ON public.appointments;
+CREATE POLICY "Anyone can book an appointment" ON public.appointments FOR INSERT WITH CHECK (true);
+DROP POLICY IF EXISTS "Appointments are viewable by everyone" ON public.appointments;
+CREATE POLICY "Appointments are viewable by everyone" ON public.appointments FOR SELECT USING (true);
+DROP POLICY IF EXISTS "Allow appointment status updates" ON public.appointments;
+CREATE POLICY "Allow appointment status updates" ON public.appointments FOR UPDATE USING (true);
+DROP POLICY IF EXISTS "Allow deleting appointments" ON public.appointments;
+CREATE POLICY "Allow deleting appointments" ON public.appointments FOR DELETE USING (true);
+ALTER TABLE public.appointments REPLICA IDENTITY FULL;
+ALTER PUBLICATION supabase_realtime ADD TABLE public.appointments;
+ALTER PUBLICATION supabase_realtime ADD TABLE public.notifications;`;
 
 export const AdminDashboard: React.FC = () => {
   const {
     currentUser,
-    role,
-    isAdmin,
     appointments,
     updateAppointmentStatus,
     bookAppointment,
     deleteAppointment,
     refreshAppointments,
+    lastAppointmentsSyncAt,
+    appointmentSyncError,
+    pendingSyncCount,
+    realtimeStatus,
     pins,
     generatePin,
     revokePin,
@@ -69,13 +121,35 @@ export const AdminDashboard: React.FC = () => {
     addMoment,
     deleteMoment,
     notifications,
+    markNotificationAsRead,
+    markAllNotificationsAsRead,
+    clearNotifications,
+    refreshNotifications,
+    soundAlertsEnabled,
+    setSoundAlertsEnabled,
     broadcastNotification,
     isSupabaseLive,
     setActiveVideo,
     updateUserProfile
   } = useApp();
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'appointments' | 'pins' | 'videos' | 'articles' | 'moments' | 'broadcast' | 'profile'>('overview');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tabParam = searchParams.get('tab') as AdminTab | null;
+
+  const [activeTab, setActiveTabState] = useState<AdminTab>(() =>
+    tabParam && VALID_ADMIN_TABS.has(tabParam) ? tabParam : 'overview'
+  );
+
+  useEffect(() => {
+    if (tabParam && VALID_ADMIN_TABS.has(tabParam) && tabParam !== activeTab) {
+      setActiveTabState(tabParam);
+    }
+  }, [tabParam, activeTab]);
+
+  const setActiveTab = (tab: AdminTab) => {
+    setActiveTabState(tab);
+    setSearchParams({ tab }, { replace: true });
+  };
 
   // Doctor & Clinic Profile State
   const [docName, setDocName] = useState(currentUser?.name || 'Yehya Hassan');
@@ -108,30 +182,50 @@ export const AdminDashboard: React.FC = () => {
   const [aptFilter, setAptFilter] = useState<'all' | 'confirmed' | 'pending' | 'completed' | 'cancelled'>('all');
   const [aptSearch, setAptSearch] = useState('');
   const [isSyncingApts, setIsSyncingApts] = useState(false);
+  const [sqlCopied, setSqlCopied] = useState(false);
+  const [notifHistoryFilter, setNotifHistoryFilter] = useState<'all' | 'bookings' | 'broadcasts'>('all');
   const [videoFilter, setVideoFilter] = useState<string>('all');
   const [videoSearch, setVideoSearch] = useState('');
 
   const handleRefreshAppointments = async () => {
     setIsSyncingApts(true);
     try {
-      await refreshAppointments();
+      await Promise.all([refreshAppointments(), refreshNotifications()]);
     } finally {
       setIsSyncingApts(false);
     }
   };
 
+  const handleToggleSoundAndBrowserAlerts = async () => {
+    const next = !soundAlertsEnabled;
+    setSoundAlertsEnabled(next);
+    if (next && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      try {
+        await Notification.requestPermission();
+      } catch {}
+    }
+  };
+
+  const handleCopyRepairSql = () => {
+    navigator.clipboard.writeText(SUPABASE_APPOINTMENT_FIX_SQL);
+    setSqlCopied(true);
+    setTimeout(() => setSqlCopied(false), 2500);
+  };
+
   useEffect(() => {
-    if (activeTab === 'overview' || activeTab === 'appointments') {
+    if (activeTab === 'overview' || activeTab === 'appointments' || activeTab === 'broadcast') {
       refreshAppointments();
+      refreshNotifications();
     }
   }, [activeTab]);
 
   // PIN Generation state
   const [newPatientName, setNewPatientName] = useState('');
+  const [pinPatientPhone, setPinPatientPhone] = useState('');
   const [selectedVideos, setSelectedVideos] = useState<string[]>([]);
   const [expiryDays, setExpiryDays] = useState(30);
   const [pinNotes, setPinNotes] = useState('');
-  const [generatedPinNotice, setGeneratedPinNotice] = useState<AccessPin | null>(null);
+  const [generatedPinNotice, setGeneratedPinNotice] = useState<(AccessPin & { patientPhone?: string }) | null>(null);
   const [copiedPin, setCopiedPin] = useState(false);
 
   // New Video State
@@ -186,6 +280,7 @@ export const AdminDashboard: React.FC = () => {
   const [broadcastTitle, setBroadcastTitle] = useState('');
   const [broadcastMsg, setBroadcastMsg] = useState('');
   const [broadcastSent, setBroadcastSent] = useState(false);
+  const [lastBroadcast, setLastBroadcast] = useState<{ title: string; message: string } | null>(null);
 
   // Handlers
   const handleCreatePin = (e: React.FormEvent) => {
@@ -200,8 +295,9 @@ export const AdminDashboard: React.FC = () => {
     }
 
     const created = generatePin(newPatientName, selectedVideos, expiryDays, pinNotes);
-    setGeneratedPinNotice(created);
+    setGeneratedPinNotice({ ...created, patientPhone: pinPatientPhone.trim() || undefined });
     setNewPatientName('');
+    setPinPatientPhone('');
     setPinNotes('');
   };
 
@@ -392,13 +488,26 @@ export const AdminDashboard: React.FC = () => {
     e.preventDefault();
     if (!broadcastTitle || !broadcastMsg) return;
     broadcastNotification(broadcastTitle, broadcastMsg, 'all');
+    setLastBroadcast({ title: broadcastTitle.trim(), message: broadcastMsg.trim() });
     setBroadcastSent(true);
+    setBroadcastTitle('');
+    setBroadcastMsg('');
     setTimeout(() => {
       setBroadcastSent(false);
-      setBroadcastTitle('');
-      setBroadcastMsg('');
-    }, 2500);
+    }, 8000);
   };
+
+  // Filtered Notifications for Admin Center
+  const adminUnreadCount = notifications.filter((n) => !n.read).length;
+  const filteredAdminNotifications = notifications.filter((n) => {
+    if (notifHistoryFilter === 'bookings') {
+      return n.type === 'appointment' || n.title === 'New Patient Booking';
+    }
+    if (notifHistoryFilter === 'broadcasts') {
+      return n.userId === 'all' || n.type === 'system';
+    }
+    return true;
+  });
 
   // Filtered Appointments
   const filteredAppointments = appointments.filter((apt) => {
@@ -441,12 +550,18 @@ export const AdminDashboard: React.FC = () => {
                 Reality Mind Clinic · Tak Mohalla Road, Bijbehara
               </span>
               {isSupabaseLive ? (
-                <span className="text-[10px] text-emerald-400 font-mono bg-emerald-950/80 border border-emerald-800 px-2 py-0.5 rounded-full">
-                  ● Supabase DB Connected
+                <span className="text-[10px] text-emerald-400 font-mono bg-emerald-950/80 border border-emerald-800 px-2 py-0.5 rounded-full inline-flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  {realtimeStatus === 'connected' ? 'Live Real-Time Sync On' : 'Auto-Sync Active (5s)'}
                 </span>
               ) : (
                 <span className="text-[10px] text-amber-300 font-mono bg-amber-950/80 border border-amber-800 px-2 py-0.5 rounded-full">
                   ● Local Persistence Mode
+                </span>
+              )}
+              {lastAppointmentsSyncAt && (
+                <span className="text-[10px] text-neutral-400 font-mono">
+                  Synced {new Date(lastAppointmentsSyncAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                 </span>
               )}
             </div>
@@ -454,13 +569,27 @@ export const AdminDashboard: React.FC = () => {
               Clinical Administration & Patient Management
             </h1>
             <p className="text-xs text-neutral-400 mt-0.5">
-              Logged in as <strong>{currentUser?.name || 'Yehya Hassan'}</strong> · Overseeing appointments, prescriptions, video interventions & psychoeducation.
+              Logged in as <strong>{currentUser?.name || 'Yehya Hassan'}</strong> · Real-time patient bookings, WhatsApp alerts, PINs & clinical videos.
             </p>
           </div>
         </div>
 
         {/* Quick Top Actions */}
         <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto">
+          <button
+            type="button"
+            onClick={handleToggleSoundAndBrowserAlerts}
+            title="Toggle real-time chime and desktop alerts for new bookings"
+            className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors flex items-center gap-1.5 whitespace-nowrap ${
+              soundAlertsEnabled
+                ? 'bg-emerald-950/70 border-emerald-700 text-emerald-300 hover:bg-emerald-900/80'
+                : 'bg-neutral-900 border-neutral-700 text-neutral-400 hover:text-white'
+            }`}
+          >
+            {soundAlertsEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+            <span>{soundAlertsEnabled ? 'Alerts On' : 'Muted'}</span>
+          </button>
+
           <button
             type="button"
             onClick={() => {
@@ -483,6 +612,49 @@ export const AdminDashboard: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Diagnostic Warning Banner (only visible if Supabase rejects appointment read/write or bookings await cloud push) */}
+      {(appointmentSyncError || pendingSyncCount > 0) && (
+        <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div className="space-y-0.5 min-w-0">
+              <div className="font-bold">
+                {appointmentSyncError
+                  ? 'Supabase Appointment Sync Issue Detected'
+                  : `${pendingSyncCount} local appointment(s) pending cloud push`}
+              </div>
+              {appointmentSyncError && (
+                <p className="text-[11px] font-mono text-amber-900 wrap-break-word">
+                  {appointmentSyncError}
+                </p>
+              )}
+              <p className="text-[11px] text-amber-800">
+                If appointments from other devices are blocked by old database rules, copy and run the updated SQL in your Supabase SQL Editor.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto">
+            <button
+              type="button"
+              onClick={handleRefreshAppointments}
+              disabled={isSyncingApts}
+              className="px-3 py-1.5 bg-white border border-amber-300 hover:border-amber-600 rounded-lg font-semibold flex items-center gap-1.5"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncingApts ? 'animate-spin' : ''}`} />
+              <span>Retry Sync</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyRepairSql}
+              className="px-3 py-1.5 bg-amber-900 text-white hover:bg-amber-950 rounded-lg font-semibold flex items-center gap-1.5"
+            >
+              {sqlCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{sqlCopied ? 'SQL Copied!' : 'Copy Fix SQL'}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Navigation Tabs */}
       <div className="flex items-center gap-2 overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0 border-b border-neutral-200 pb-2">
@@ -738,11 +910,11 @@ export const AdminDashboard: React.FC = () => {
 
                     <div className="flex items-center gap-1.5 shrink-0">
                       <a
-                        href={`https://wa.me/${(apt.patientPhone || '').replace(/\D/g, '')}?text=Hello%20${encodeURIComponent(apt.patientName)},%20this%20is%20Yehya%20Hassan%20from%20Reality%20Mind%20Clinic%20regarding%20your%20consultation.`}
+                        href={buildDoctorToPatientWhatsAppUrl(apt)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="p-1.5 rounded-md border border-emerald-300 text-emerald-700 hover:bg-emerald-50 transition-colors"
-                        title="Chat on WhatsApp"
+                        title="Send Status Update to Patient on WhatsApp"
                       >
                         <MessageCircle className="w-3.5 h-3.5" />
                       </a>
@@ -778,11 +950,22 @@ export const AdminDashboard: React.FC = () => {
           <div className="bg-white p-4 sm:p-6 rounded-xl border border-neutral-200 shadow-xs space-y-4">
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
               <div>
-                <h2 className="font-serif text-xl font-bold text-neutral-950">
-                  Consultation Appointments Roster
-                </h2>
-                <p className="text-xs text-neutral-500">
-                  Manage patient bookings, confirm slots, mark completed sessions, or contact clients directly.
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-serif text-xl font-bold text-neutral-950">
+                    Consultation Appointments Roster
+                  </h2>
+                  <span className="inline-flex items-center gap-1 text-[10px] font-mono bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded-full font-semibold">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                    {realtimeStatus === 'connected' ? 'Real-Time Live' : 'Auto-Syncing'}
+                  </span>
+                </div>
+                <p className="text-xs text-neutral-500 mt-0.5">
+                  Manage patient bookings, confirm slots, notify patients & clinic WhatsApp, or contact clients directly.
+                  {lastAppointmentsSyncAt && (
+                    <span className="font-mono text-[10px] text-neutral-400 ml-1">
+                      · Updated {new Date(lastAppointmentsSyncAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                    </span>
+                  )}
                 </p>
               </div>
 
@@ -897,13 +1080,25 @@ export const AdminDashboard: React.FC = () => {
                     {/* Actions */}
                     <div className="flex items-center gap-2 flex-wrap shrink-0">
                       <a
-                        href={`https://wa.me/${(apt.patientPhone || '').replace(/\D/g, '')}?text=Hello%20${encodeURIComponent(apt.patientName)},%20this%20is%20Yehya%20Hassan%20from%20Reality%20Mind%20Clinic.`}
+                        href={buildDoctorToPatientWhatsAppUrl(apt)}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="px-3 py-1.5 rounded-lg border border-emerald-300 text-emerald-800 hover:bg-emerald-50 text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                        className="px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                        title="Send appointment confirmation or status update to patient via WhatsApp"
                       >
                         <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>WhatsApp</span>
+                        <span>WhatsApp Patient</span>
+                      </a>
+
+                      <a
+                        href={buildDoctorBookingWhatsAppUrl(apt)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2.5 py-1.5 rounded-lg border border-neutral-300 text-neutral-700 hover:bg-neutral-100 text-xs font-semibold flex items-center gap-1 transition-colors"
+                        title="Forward booking summary to Clinic WhatsApp (+91 6005754205)"
+                      >
+                        <Send className="w-3 h-3" />
+                        <span>Doctor WhatsApp</span>
                       </a>
 
                       <a
@@ -1005,13 +1200,23 @@ export const AdminDashboard: React.FC = () => {
                 </p>
                 <div className="pt-1">
                   <a
-                    href={`https://wa.me/?text=${encodeURIComponent(`Hello ${generatedPinNotice.patientName}, your prescribed clinical exercises from Reality Mind Clinic are ready. Unlock them at https://rmc.clinic using PIN: ${generatedPinNotice.code}`)}`}
+                    href={buildDoctorPinWhatsAppUrl({
+                      patientName: generatedPinNotice.patientName,
+                      code: generatedPinNotice.code,
+                      expiryDays,
+                      videoCount: generatedPinNotice.assignedVideoIds.length,
+                      patientPhone: generatedPinNotice.patientPhone
+                    })}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-100 hover:bg-emerald-200 px-3 py-1 rounded"
+                    className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-800 bg-emerald-100 hover:bg-emerald-200 px-3 py-1.5 rounded-lg transition-colors"
                   >
-                    <MessageCircle className="w-3 h-3" />
-                    <span>Share PIN via WhatsApp</span>
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>
+                      {generatedPinNotice.patientPhone
+                        ? `Send PIN to ${generatedPinNotice.patientPhone} via WhatsApp`
+                        : 'Share PIN via WhatsApp'}
+                    </span>
                   </a>
                 </div>
               </div>
@@ -1029,6 +1234,19 @@ export const AdminDashboard: React.FC = () => {
                   onChange={(e) => setNewPatientName(e.target.value)}
                   placeholder="e.g. Farooq Ahmad"
                   className="w-full px-3 py-2 border border-neutral-300 rounded-lg text-xs focus:outline-hidden focus:border-black"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase text-neutral-700 mb-1">
+                  Patient WhatsApp / Phone (Optional)
+                </label>
+                <input
+                  type="tel"
+                  value={pinPatientPhone}
+                  onChange={(e) => setPinPatientPhone(e.target.value)}
+                  placeholder="e.g. +91 6005754205"
+                  className="w-full px-3 py-2 border border-neutral-300 rounded-lg text-xs focus:outline-hidden focus:border-black font-mono"
                 />
               </div>
 
@@ -1616,23 +1834,34 @@ export const AdminDashboard: React.FC = () => {
       {/* TAB 6: NOTIFICATION & BROADCAST CENTER */}
       {/* ========================================================================= */}
       {activeTab === 'broadcast' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8">
           {/* Send Broadcast */}
-          <div className="lg:col-span-5 bg-white p-6 rounded-xl border border-neutral-200 shadow-xs space-y-4">
+          <div className="lg:col-span-5 bg-white p-4 sm:p-6 rounded-xl border border-neutral-200 shadow-xs space-y-4">
             <div>
               <h2 className="font-serif text-xl font-bold text-neutral-900 flex items-center gap-2">
                 <Bell className="w-5 h-5 text-neutral-800" />
                 <span>Broadcast Patient Notice</span>
               </h2>
               <p className="text-xs text-neutral-500 mt-1">
-                Send an immediate clinical alert, schedule update, or wellness reminder to all registered patients.
+                Send an immediate live clinical alert, schedule update, or wellness reminder to all patients.
               </p>
             </div>
 
-            {broadcastSent && (
-              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-800 text-xs flex items-center gap-2 animate-in fade-in">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>Clinical broadcast sent successfully!</span>
+            {broadcastSent && lastBroadcast && (
+              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-900 text-xs space-y-2 animate-in fade-in">
+                <div className="flex items-center gap-2 font-semibold">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-700" />
+                  <span>Live clinical notification sent to all patients!</span>
+                </div>
+                <a
+                  href={buildClinicBroadcastWhatsAppUrl(lastBroadcast.title, lastBroadcast.message)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded text-[11px] font-bold transition-colors"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>Also Share Broadcast on WhatsApp</span>
+                </a>
               </div>
             )}
 
@@ -1670,34 +1899,120 @@ export const AdminDashboard: React.FC = () => {
                 className="w-full py-2.5 bg-neutral-950 text-white text-xs font-semibold uppercase tracking-wider rounded-lg hover:bg-neutral-800 flex items-center justify-center gap-1.5 shadow-xs"
               >
                 <Send className="w-3.5 h-3.5" />
-                <span>Broadcast to Patients</span>
+                <span>Broadcast Live to Patients</span>
               </button>
             </form>
           </div>
 
-          {/* Notification History */}
-          <div className="lg:col-span-7 bg-white p-6 rounded-xl border border-neutral-200 shadow-xs space-y-4">
-            <h2 className="font-serif text-xl font-bold text-neutral-900">
-              Notification Dispatch History
-            </h2>
-            <div className="space-y-3 max-h-[500px] overflow-y-auto pr-1">
-              {notifications.map((notif) => (
-                <div
-                  key={notif.id}
-                  className="p-3.5 rounded-lg border border-neutral-200 space-y-1 hover:border-neutral-400 transition-colors"
+          {/* Notification History & Doctor Alerts */}
+          <div className="lg:col-span-7 bg-white p-4 sm:p-6 rounded-xl border border-neutral-200 shadow-xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="font-serif text-xl font-bold text-neutral-900">
+                  Live Alerts & Notification History ({filteredAdminNotifications.length})
+                </h2>
+                <p className="text-[11px] text-neutral-500">
+                  {adminUnreadCount > 0 ? `${adminUnreadCount} unread update(s)` : 'All notifications read'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleRefreshAppointments}
+                  disabled={isSyncingApts}
+                  className="px-2.5 py-1.5 border border-neutral-300 rounded-lg text-[11px] font-semibold hover:border-black flex items-center gap-1"
                 >
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-bold text-neutral-900">{notif.title}</span>
-                    <span className="text-[10px] text-neutral-400 font-mono">{notif.date}</span>
-                  </div>
-                  <p className="text-xs text-neutral-600 leading-relaxed">
-                    {notif.message}
-                  </p>
-                  <div className="text-[10px] text-neutral-400 font-mono">
-                    Target: {notif.userId} · Status: {notif.read ? 'Read' : 'Unread'}
-                  </div>
-                </div>
+                  <RefreshCw className={`w-3 h-3 ${isSyncingApts ? 'animate-spin' : ''}`} />
+                  <span>Sync</span>
+                </button>
+                {adminUnreadCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => markAllNotificationsAsRead()}
+                    className="px-2.5 py-1.5 bg-neutral-950 text-white rounded-lg text-[11px] font-semibold hover:bg-neutral-800"
+                  >
+                    Mark All Read
+                  </button>
+                )}
+                {notifications.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => clearNotifications()}
+                    className="px-2.5 py-1.5 border border-neutral-200 text-neutral-600 hover:text-red-600 rounded-lg text-[11px] font-semibold"
+                  >
+                    Clear All
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1 bg-neutral-100 p-1 rounded-lg w-full sm:w-fit overflow-x-auto no-scrollbar">
+              {[
+                { id: 'all', label: 'All Alerts' },
+                { id: 'bookings', label: 'Patient Bookings' },
+                { id: 'broadcasts', label: 'Broadcasts' }
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setNotifHistoryFilter(opt.id as any)}
+                  className={`px-3 py-1 text-[11px] font-semibold rounded-md whitespace-nowrap shrink-0 transition-colors ${
+                    notifHistoryFilter === opt.id
+                      ? 'bg-white text-black shadow-xs'
+                      : 'text-neutral-600 hover:text-black'
+                  }`}
+                >
+                  {opt.label}
+                </button>
               ))}
+            </div>
+
+            <div className="space-y-3 max-h-[500px] overflow-y-auto pr-1">
+              {filteredAdminNotifications.length === 0 ? (
+                <div className="p-8 text-center text-xs text-neutral-400 border border-dashed border-neutral-200 rounded-lg">
+                  No notifications in this category yet.
+                </div>
+              ) : (
+                filteredAdminNotifications.map((notif) => (
+                  <div
+                    key={notif.id}
+                    onClick={() => !notif.read && markNotificationAsRead(notif.id)}
+                    className={`p-3.5 rounded-lg border space-y-1.5 transition-colors cursor-pointer ${
+                      notif.read
+                        ? 'border-neutral-200 bg-neutral-50/60'
+                        : 'border-emerald-300 bg-emerald-50/50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {!notif.read && <span className="w-2 h-2 rounded-full bg-emerald-600 shrink-0" />}
+                        <span className="font-bold text-neutral-900 truncate">{notif.title}</span>
+                      </div>
+                      <span className="text-[10px] text-neutral-400 font-mono shrink-0">{notif.date}</span>
+                    </div>
+                    <p className="text-xs text-neutral-700 leading-relaxed">
+                      {notif.message}
+                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-neutral-500 font-mono pt-0.5">
+                      <span>
+                        Target: {notif.userId} · {notif.read ? 'Read' : 'Unread'}
+                      </span>
+                      {notif.type === 'appointment' && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setActiveTab('appointments');
+                          }}
+                          className="text-emerald-700 hover:text-emerald-900 font-sans font-bold underline"
+                        >
+                          Open Appointments Roster →
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         </div>

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import {
   User,
   UserRole,
@@ -11,16 +11,22 @@ import {
   WordMoment
 } from '../types';
 import {
-  INITIAL_INTERVENTIONS,
-  INITIAL_PINS,
-  INITIAL_APPOINTMENTS,
-  INITIAL_ARTICLES,
   INITIAL_MOMENTS,
   DEMO_USERS
 } from '../data/initialData';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { dbService } from '../lib/supabaseService';
 import { authService, SignUpData } from '../lib/authService';
+import { playNotificationChime, triggerBrowserNotification } from '../lib/whatsappUtils';
+
+export interface LiveToastAlert {
+  id: string;
+  title: string;
+  message: string;
+  kind: 'appointment' | 'notification';
+  appointment?: Appointment;
+  link?: string;
+}
 
 interface AppContextType {
   currentUser: User | null;
@@ -48,23 +54,34 @@ interface AppContextType {
   generatePin: (patientName: string, assignedVideoIds: string[], expiryDays?: number, notes?: string) => AccessPin;
   revokePin: (pinId: string) => void;
 
-  // Appointments
+  // Appointments & Real-time Health
   appointments: Appointment[];
-  bookAppointment: (appointmentData: Omit<Appointment, 'id' | 'createdAt' | 'status'>) => Promise<Appointment>;
+  localBookingIds: string[];
+  bookAppointment: (appointmentData: Omit<Appointment, 'id' | 'createdAt' | 'status'>) => Promise<Appointment & { _cloudSynced?: boolean; _syncError?: string }>;
   updateAppointmentStatus: (id: string, status: Appointment['status']) => void;
   deleteAppointment: (id: string) => void;
   refreshAppointments: () => Promise<void>;
+  lastAppointmentsSyncAt: string | null;
+  appointmentSyncError: string | null;
+  pendingSyncCount: number;
+  realtimeStatus: 'connecting' | 'connected' | 'polling';
 
   // Articles
   articles: BlogArticle[];
   publishArticle: (article: Omit<BlogArticle, 'id' | 'publishedDate'>) => void;
   deleteArticle: (id: string) => void;
 
-  // Notifications
+  // Notifications & Alerts
   notifications: SystemNotification[];
   markNotificationAsRead: (id: string) => void;
-  clearNotifications: () => void;
+  markAllNotificationsAsRead: (ids?: string[]) => void;
+  clearNotifications: (ids?: string[]) => void;
   broadcastNotification: (title: string, message: string, targetUserId?: string) => void;
+  refreshNotifications: () => Promise<void>;
+  soundAlertsEnabled: boolean;
+  setSoundAlertsEnabled: (enabled: boolean) => void;
+  liveToast: LiveToastAlert | null;
+  dismissLiveToast: () => void;
 
   // Global Modals State
   pinModalOpen: boolean;
@@ -124,9 +141,13 @@ const DUMMY_ARTICLE_IDS = new Set([
   'restoring-sleep-cbt-insomnia'
 ]);
 const DUMMY_PIN_IDS = new Set(['pin-1', 'pin-2', 'pin-3', 'pin-demo-1']);
+const DUMMY_NOTIF_IDS = new Set(['notif-1', 'notif-2']);
 
 const PENDING_APT_KEY = 'rmc_pending_apt_ids';
 const APT_RESCUE_DONE_KEY = 'rmc_apt_rescue_v1';
+const MY_BOOKINGS_KEY = 'rmc_my_booking_ids';
+const NOTIFS_KEY = 'rmc_notifications';
+const SOUND_ALERTS_KEY = 'rmc_sound_alerts';
 
 const getPendingAptIds = (): string[] => {
   try {
@@ -145,6 +166,13 @@ const addPendingAptId = (id: string) => {
 const removePendingAptId = (id: string) => {
   const next = getPendingAptIds().filter((x) => x !== id);
   localStorage.setItem(PENDING_APT_KEY, JSON.stringify(next));
+};
+
+const isCleanNotification = (n: SystemNotification): boolean => {
+  if (!n || !n.id) return false;
+  if (DUMMY_NOTIF_IDS.has(n.id)) return false;
+  if (n.userId === 'patient-demo-1') return false;
+  return true;
 };
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -278,29 +306,93 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return INITIAL_MOMENTS;
   });
 
-  // Notifications
-  const [notifications, setNotifications] = useState<SystemNotification[]>(() => {
-    return [
-      {
-        id: 'notif-1',
-        userId: 'patient-demo-1',
-        title: 'Intervention Access Active',
-        message: 'Your Psychologist assigned 4 clinical exercises via PIN RMC-2026.',
-        date: 'Today',
-        read: false,
-        type: 'pin'
-      },
-      {
-        id: 'notif-2',
-        userId: 'patient-demo-1',
-        title: 'Appointment Reminder',
-        message: 'In-clinic consultation scheduled at Tak Mohalla Road, Bijbehara.',
-        date: 'Yesterday',
-        read: false,
-        type: 'appointment'
-      }
-    ];
+  // Local booking IDs created on this browser (matches appointments & notifications even before login)
+  const [localBookingIds, setLocalBookingIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(MY_BOOKINGS_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
   });
+
+  // Notifications (Persistent + Cloud-synced; no legacy fake demo notifications)
+  const [notifications, setNotifications] = useState<SystemNotification[]>(() => {
+    try {
+      const saved = localStorage.getItem(NOTIFS_KEY);
+      if (saved) {
+        const parsed: SystemNotification[] = JSON.parse(saved);
+        return parsed.filter(isCleanNotification);
+      }
+    } catch {}
+    return [];
+  });
+
+  // Real-time & sync health telemetry
+  const [lastAppointmentsSyncAt, setLastAppointmentsSyncAt] = useState<string | null>(null);
+  const [appointmentSyncError, setAppointmentSyncError] = useState<string | null>(null);
+  const [pendingSyncCount, setPendingSyncCount] = useState<number>(() => getPendingAptIds().length);
+  const [realtimeStatus, setRealtimeStatus] = useState<'connecting' | 'connected' | 'polling'>('connecting');
+  const [liveToast, setLiveToast] = useState<LiveToastAlert | null>(null);
+  const [soundAlertsEnabled, setSoundAlertsEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(SOUND_ALERTS_KEY);
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+
+  // Refs to prevent stale closures inside Realtime & background sync callbacks
+  const isAdminRef = useRef(isAdmin);
+  isAdminRef.current = isAdmin;
+  const currentUserRef = useRef(currentUser);
+  currentUserRef.current = currentUser;
+  const soundAlertsRef = useRef(soundAlertsEnabled);
+  soundAlertsRef.current = soundAlertsEnabled;
+  const appointmentsRef = useRef(appointments);
+  appointmentsRef.current = appointments;
+  const localBookingIdsRef = useRef(localBookingIds);
+  localBookingIdsRef.current = localBookingIds;
+  const realtimeChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
+  const isSyncingAptsRef = useRef(false);
+  const isSyncingNotifsRef = useRef(false);
+  const initialAptsSyncedRef = useRef(false);
+  const initialNotifsSyncedRef = useRef(false);
+  const seenAptIdsRef = useRef<Set<string>>(new Set(appointments.map((a) => a.id)));
+  const seenNotifIdsRef = useRef<Set<string>>(new Set(notifications.map((n) => n.id)));
+  const toastTimerRef = useRef<number | null>(null);
+
+  const dismissLiveToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setLiveToast(null);
+  }, []);
+
+  const showLiveToast = useCallback((alert: LiveToastAlert) => {
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setLiveToast(alert);
+    toastTimerRef.current = window.setTimeout(() => {
+      setLiveToast(null);
+    }, 9000);
+  }, []);
+
+  const broadcastLiveEvent = useCallback((event: string, payload: Record<string, any>) => {
+    if (!isSupabaseConfigured || !realtimeChannelRef.current) return;
+    try {
+      realtimeChannelRef.current.send({
+        type: 'broadcast',
+        event,
+        payload
+      }).catch(() => {});
+    } catch {
+      // ignore broadcast fallback errors
+    }
+  }, []);
 
   // Modal states
   const [pinModalOpen, setPinModalOpen] = useState(false);
@@ -350,11 +442,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     localStorage.setItem('rmc_moments', JSON.stringify(moments));
   }, [moments]);
 
-  const syncAppointmentsFromCloud = async () => {
-    if (!isSupabaseConfigured) return;
+  useEffect(() => {
+    localStorage.setItem(NOTIFS_KEY, JSON.stringify(notifications));
+  }, [notifications]);
+
+  useEffect(() => {
+    localStorage.setItem(MY_BOOKINGS_KEY, JSON.stringify(localBookingIds));
+  }, [localBookingIds]);
+
+  useEffect(() => {
+    localStorage.setItem(SOUND_ALERTS_KEY, String(soundAlertsEnabled));
+  }, [soundAlertsEnabled]);
+
+  const isPatientScopedNotif = useCallback(
+    (n: SystemNotification): boolean => {
+      if (n.title === 'New Patient Booking' || n.userId === '32d5ebbd-476a-4199-b9fe-4c2410ffa230') {
+        return false;
+      }
+      if (n.userId === 'all') return true;
+      const user = currentUserRef.current;
+      if (user?.id && n.userId === user.id) return true;
+      if (user?.email && n.userId?.toLowerCase() === user.email.toLowerCase()) return true;
+      if (localBookingIdsRef.current.includes(n.userId) || localBookingIdsRef.current.includes(n.id)) {
+        return true;
+      }
+      return false;
+    },
+    []
+  );
+
+  const syncAppointmentsFromCloud = useCallback(async () => {
+    if (!isSupabaseConfigured || isSyncingAptsRef.current) return;
+    isSyncingAptsRef.current = true;
     try {
-      const dbAppointments = await dbService.getAppointments();
-      if (dbAppointments === null) return;
+      const { data: dbAppointments, error: fetchError } = await dbService.getAppointmentsWithStatus();
+      if (dbAppointments === null) {
+        if (fetchError) setAppointmentSyncError(fetchError);
+        return;
+      }
+
+      setAppointmentSyncError(null);
+      setLastAppointmentsSyncAt(new Date().toISOString());
 
       const cleanServer = dbAppointments.filter((a) => !DUMMY_APPOINTMENT_IDS.has(a.id));
       const serverIdSet = new Set(cleanServer.map((a) => a.id));
@@ -382,13 +510,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       await Promise.all(
         toSync.map(async (apt) => {
-          const ok = await dbService.createAppointment(apt);
-          if (ok) {
+          const res = await dbService.createAppointmentDetailed(apt);
+          if (res.success) {
             removePendingAptId(apt.id);
             syncedNow.push(apt);
           } else {
             addPendingAptId(apt.id);
             stillPending.push(apt);
+            if (res.error) setAppointmentSyncError(res.error);
           }
         })
       );
@@ -400,6 +529,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       cleanServer.forEach((a) => {
         if (pendingSet.has(a.id)) removePendingAptId(a.id);
       });
+      setPendingSyncCount(getPendingAptIds().length);
 
       const byId = new Map<string, Appointment>();
       for (const a of [...syncedNow, ...stillPending, ...cleanServer]) {
@@ -408,11 +538,90 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const merged = Array.from(byId.values()).sort(
         (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
       );
+
+      // Trigger real-time Doctor alert when a genuinely new appointment arrives from the cloud
+      if (initialAptsSyncedRef.current && isAdminRef.current) {
+        const newlyArrived = merged.find((a) => !seenAptIdsRef.current.has(a.id));
+        if (newlyArrived) {
+          showLiveToast({
+            id: newlyArrived.id,
+            title: 'New Patient Appointment Booked!',
+            message: `${newlyArrived.patientName} (${newlyArrived.patientPhone}) · ${newlyArrived.date} at ${newlyArrived.timeSlot}`,
+            kind: 'appointment',
+            appointment: newlyArrived,
+            link: '/admin?tab=appointments'
+          });
+          if (soundAlertsRef.current) playNotificationChime();
+          triggerBrowserNotification(
+            'New Appointment — Reality Mind Clinic',
+            `${newlyArrived.patientName} booked for ${newlyArrived.date} at ${newlyArrived.timeSlot}`
+          );
+        }
+      }
+
+      merged.forEach((a) => seenAptIdsRef.current.add(a.id));
+      initialAptsSyncedRef.current = true;
       setAppointments(merged);
-    } catch (e) {
+    } catch (e: any) {
       console.warn('Failed syncing appointments from Supabase:', e);
+      setAppointmentSyncError(e?.message || 'Appointment sync failed');
+    } finally {
+      isSyncingAptsRef.current = false;
     }
-  };
+  }, [showLiveToast]);
+
+  const syncNotificationsFromCloud = useCallback(async () => {
+    if (!isSupabaseConfigured || isSyncingNotifsRef.current) return;
+    isSyncingNotifsRef.current = true;
+    try {
+      const dbNotifs = await dbService.getNotifications();
+      if (dbNotifs === null) return;
+
+      const cleanServer = dbNotifs.filter(isCleanNotification);
+      const serverIds = new Set(cleanServer.map((n) => n.id));
+
+      setNotifications((prev) => {
+        const localUnsynced = prev.filter((n) => !serverIds.has(n.id) && isCleanNotification(n));
+        // Push local unsynced notifications quietly
+        if (localUnsynced.length > 0) {
+          localUnsynced.forEach((n) => {
+            dbService.createNotification(n).catch(() => {});
+          });
+        }
+        const combined = [...cleanServer, ...localUnsynced];
+
+        if (initialNotifsSyncedRef.current) {
+          const freshForViewer = combined.find((n) => {
+            if (seenNotifIdsRef.current.has(n.id) || n.read) return false;
+            if (isAdminRef.current) {
+              return n.title === 'New Patient Booking' || n.userId === '32d5ebbd-476a-4199-b9fe-4c2410ffa230';
+            }
+            return isPatientScopedNotif(n);
+          });
+
+          if (freshForViewer && (!isAdminRef.current || freshForViewer.title !== 'New Patient Booking')) {
+            showLiveToast({
+              id: freshForViewer.id,
+              title: freshForViewer.title,
+              message: freshForViewer.message,
+              kind: 'notification',
+              link: isAdminRef.current ? '/admin?tab=broadcast' : '/patient-portal?tab=notifications'
+            });
+            if (soundAlertsRef.current) playNotificationChime();
+            triggerBrowserNotification(freshForViewer.title, freshForViewer.message);
+          }
+        }
+
+        combined.forEach((n) => seenNotifIdsRef.current.add(n.id));
+        initialNotifsSyncedRef.current = true;
+        return combined;
+      });
+    } catch (e) {
+      console.warn('Failed syncing notifications from Supabase:', e);
+    } finally {
+      isSyncingNotifsRef.current = false;
+    }
+  }, [isPatientScopedNotif, showLiveToast]);
 
   // ==========================================
   // INITIALIZE SUPABASE SESSION & DATABASE SYNC
@@ -515,6 +724,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } else if (activeUser.unlockedVideoIds && activeUser.unlockedVideoIds.length > 0) {
           setUnlockedVideoIds(activeUser.unlockedVideoIds);
         }
+
+        // Refresh protected/user-scoped records immediately upon sign-in
+        syncAppointmentsFromCloud();
+        syncNotificationsFromCloud();
       } else if (event === 'SIGNED_OUT') {
         // If explicit sign out event, check if current user is an active direct/offline admin
         const saved = localStorage.getItem('rmc_current_user');
@@ -537,12 +750,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // 2. Fetch data from Supabase DB
     const loadSupabaseData = async () => {
       try {
-        const [dbInterventions, , dbPins, dbArticles, dbNotifications, dbMoments] = await Promise.all([
+        const [dbInterventions, , dbPins, dbArticles, , dbMoments] = await Promise.all([
           dbService.getInterventions(),
           syncAppointmentsFromCloud(),
           dbService.getPins(),
           dbService.getArticles(),
-          dbService.getNotifications(),
+          syncNotificationsFromCloud(),
           dbService.getMoments()
         ]);
 
@@ -563,7 +776,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             (v) => !serverIdSet.has(v.id) && !DUMMY_VIDEO_IDS.has(v.id) && v.title
           );
 
-          // Push unsynced local videos from this device to Supabase so other devices receive them
           if (unsyncedLocal.length > 0) {
             unsyncedLocal.forEach((v) => {
               dbService.createIntervention(v).catch(console.warn);
@@ -585,7 +797,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const serverMoments = dbMoments;
           const serverIdSet = new Set(serverMoments.map((m) => m.id));
 
-          // Rescue & sync any local moments stored in localStorage that are not in Supabase yet
           const savedLocal = localStorage.getItem('rmc_moments');
           let localMoments: WordMoment[] = [];
           if (savedLocal) {
@@ -598,7 +809,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             (m) => !serverIdSet.has(m.id) && m.imageUrl && m.caption
           );
 
-          // Auto-push unsynced local moments from this device to Supabase so other devices receive them
           if (unsyncedLocal.length > 0) {
             unsyncedLocal.forEach((m) => {
               dbService.createMoment(m).catch(console.warn);
@@ -613,9 +823,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             INITIAL_MOMENTS.forEach((m) => dbService.createMoment(m).catch(console.warn));
           }
         }
-        if (dbNotifications && dbNotifications.length > 0) {
-          setNotifications(dbNotifications);
-        }
       } catch (e) {
         console.warn('Failed loading data from Supabase tables:', e);
       }
@@ -623,7 +830,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     loadSupabaseData();
 
-    // 3. Realtime subscription: sync videos dynamically across all devices
+    // 3. Realtime CDC subscription: sync videos dynamically across all devices
     const channel = supabase
       .channel('public:interventions')
       .on(
@@ -638,7 +845,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
       .subscribe();
 
-    // 4. Realtime subscription: sync appointments & notifications dynamically across all devices
+    // 4. Realtime CDC subscription: sync appointments, notifications & pins
     const appointmentsChannel = supabase
       .channel('public:appointments_sync')
       .on(
@@ -652,15 +859,105 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         'postgres_changes',
         { event: '*', schema: 'public', table: 'notifications' },
         async () => {
-          const freshNotifs = await dbService.getNotifications();
-          if (freshNotifs && freshNotifs.length > 0) {
-            setNotifications(freshNotifs);
+          await syncNotificationsFromCloud();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'access_pins' },
+        async () => {
+          const freshPins = await dbService.getPins();
+          if (freshPins) {
+            setPins(freshPins.filter((p) => !DUMMY_PIN_IDS.has(p.id)));
           }
         }
       )
       .subscribe();
 
-    // 5. Realtime subscription: sync words & moments dynamically across all devices
+    // 5. Realtime Broadcast PubSub (instant cross-device updates even without Postgres Replication toggled on)
+    const liveBroadcastChannel = supabase
+      .channel('rmc-live-events', {
+        config: { broadcast: { self: false } }
+      })
+      .on('broadcast', { event: 'appointment_created' }, async ({ payload }) => {
+        const incoming = payload?.appointment as Appointment | undefined;
+        if (incoming?.id) {
+          setAppointments((prev) => {
+            if (prev.some((a) => a.id === incoming.id)) return prev;
+            return [incoming, ...prev];
+          });
+          if (!seenAptIdsRef.current.has(incoming.id) && isAdminRef.current) {
+            seenAptIdsRef.current.add(incoming.id);
+            showLiveToast({
+              id: incoming.id,
+              title: 'New Patient Appointment Booked!',
+              message: `${incoming.patientName} (${incoming.patientPhone}) · ${incoming.date} at ${incoming.timeSlot}`,
+              kind: 'appointment',
+              appointment: incoming,
+              link: '/admin?tab=appointments'
+            });
+            if (soundAlertsRef.current) playNotificationChime();
+            triggerBrowserNotification(
+              'New Appointment — Reality Mind Clinic',
+              `${incoming.patientName} booked for ${incoming.date} at ${incoming.timeSlot}`
+            );
+          }
+        }
+        await syncAppointmentsFromCloud();
+      })
+      .on('broadcast', { event: 'appointment_updated' }, async ({ payload }) => {
+        if (payload?.id && payload?.status) {
+          setAppointments((prev) =>
+            prev.map((apt) => (apt.id === payload.id ? { ...apt, status: payload.status } : apt))
+          );
+        }
+        await syncAppointmentsFromCloud();
+      })
+      .on('broadcast', { event: 'appointment_deleted' }, async ({ payload }) => {
+        if (payload?.id) {
+          setAppointments((prev) => prev.filter((apt) => apt.id !== payload.id));
+        }
+      })
+      .on('broadcast', { event: 'notification_created' }, async ({ payload }) => {
+        const incomingNotif = payload?.notification as SystemNotification | undefined;
+        if (incomingNotif?.id && isCleanNotification(incomingNotif)) {
+          setNotifications((prev) => {
+            if (prev.some((n) => n.id === incomingNotif.id)) return prev;
+            return [incomingNotif, ...prev];
+          });
+          const shouldAlert =
+            isAdminRef.current
+              ? incomingNotif.title === 'New Patient Booking'
+              : isPatientScopedNotif(incomingNotif);
+
+          if (shouldAlert && !seenNotifIdsRef.current.has(incomingNotif.id)) {
+            seenNotifIdsRef.current.add(incomingNotif.id);
+            if (!isAdminRef.current) {
+              showLiveToast({
+                id: incomingNotif.id,
+                title: incomingNotif.title,
+                message: incomingNotif.message,
+                kind: 'notification',
+                link: '/patient-portal?tab=notifications'
+              });
+              if (soundAlertsRef.current) playNotificationChime();
+              triggerBrowserNotification(incomingNotif.title, incomingNotif.message);
+            }
+          }
+        }
+        await syncNotificationsFromCloud();
+      })
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          setRealtimeStatus('connected');
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          setRealtimeStatus('polling');
+        }
+      });
+
+    realtimeChannelRef.current = liveBroadcastChannel;
+
+    // 6. Realtime subscription: sync words & moments dynamically across all devices
     const momentsChannel = supabase
       .channel('public:moments_sync')
       .on(
@@ -685,10 +982,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
       .subscribe();
 
-    // 6. Focus, visibility, online recovery & periodic sync so appointments always arrive even if Realtime publication is off
+    // 7. Focus, visibility, online recovery & fast adaptive poll so appointments + notifications always stay fresh
     const handleSyncOnActive = () => {
       if (document.visibilityState === 'visible') {
         syncAppointmentsFromCloud();
+        syncNotificationsFromCloud();
       }
     };
     window.addEventListener('focus', handleSyncOnActive);
@@ -698,20 +996,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const pollInterval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         syncAppointmentsFromCloud();
+        syncNotificationsFromCloud();
       }
-    }, 15000);
+    }, 5000);
 
     return () => {
       authListener?.subscription?.unsubscribe();
       supabase.removeChannel(channel);
       supabase.removeChannel(appointmentsChannel);
+      supabase.removeChannel(liveBroadcastChannel);
+      realtimeChannelRef.current = null;
       supabase.removeChannel(momentsChannel);
       window.removeEventListener('focus', handleSyncOnActive);
       window.removeEventListener('online', handleSyncOnActive);
       document.removeEventListener('visibilitychange', handleSyncOnActive);
       window.clearInterval(pollInterval);
     };
-  }, []);
+  }, [isPatientScopedNotif, showLiveToast, syncAppointmentsFromCloud, syncNotificationsFromCloud]);
 
   const switchRole = (newRole: UserRole) => {
     if (currentUser) {
@@ -759,6 +1060,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } else if (user.unlockedVideoIds && user.unlockedVideoIds.length > 0) {
       setUnlockedVideoIds(user.unlockedVideoIds);
     }
+    syncAppointmentsFromCloud();
+    syncNotificationsFromCloud();
   };
 
   const loginWithSupabase = async (
@@ -802,6 +1105,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } else if (resolvedUser.unlockedVideoIds && resolvedUser.unlockedVideoIds.length > 0) {
           setUnlockedVideoIds(resolvedUser.unlockedVideoIds);
         }
+
+        syncAppointmentsFromCloud();
+        syncNotificationsFromCloud();
 
         return { success: true, role: resolvedUser.role, user: resolvedUser };
       }
@@ -960,14 +1266,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       createdAt: now.toISOString(),
       expiresAt: expiry.toISOString(),
       status: 'active',
-      issuedBy: currentUser?.name || 'Dr. Psychologist (Bijbehara)',
+      issuedBy: currentUser?.name || 'Yehya Hassan (Clinical Lead)',
       notes: notes || 'Assigned tailored clinical guidance'
     };
 
     setPins((prev) => [newPin, ...prev]);
 
+    const pinNotif: SystemNotification = {
+      id: `notif-pin-${Date.now()}`,
+      userId: 'all',
+      title: 'New Prescription PIN Issued',
+      message: `PIN ${newPin.code} has been assigned for ${patientName} (${assignedVideoIds.length} clinical video sessions).`,
+      date: 'Just now',
+      read: false,
+      type: 'pin'
+    };
+    seenNotifIdsRef.current.add(pinNotif.id);
+    setNotifications((prev) => [pinNotif, ...prev.filter((n) => n.id !== pinNotif.id)]);
+
     if (isSupabaseConfigured) {
       dbService.createPin(newPin).catch(console.warn);
+      dbService.createNotification(pinNotif).catch(() => {});
+      broadcastLiveEvent('notification_created', { notification: pinNotif });
     }
 
     return newPin;
@@ -986,7 +1306,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Book appointment
   const bookAppointment = async (
     appointmentData: Omit<Appointment, 'id' | 'createdAt' | 'status'>
-  ): Promise<Appointment> => {
+  ): Promise<Appointment & { _cloudSynced?: boolean; _syncError?: string }> => {
     const uniqueDigits = `${Date.now().toString().slice(-4)}${Math.floor(10 + Math.random() * 89)}`;
     const newApt: Appointment = {
       ...appointmentData,
@@ -995,15 +1315,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       status: 'confirmed'
     };
 
+    seenAptIdsRef.current.add(newApt.id);
     addPendingAptId(newApt.id);
-    setAppointments((prev) => [newApt, ...prev]);
+    setPendingSyncCount(getPendingAptIds().length);
+    setAppointments((prev) => [newApt, ...prev.filter((a) => a.id !== newApt.id)]);
+
+    // Remember this booking on the patient's browser so guest bookings remain linked
+    if (!isAdminRef.current) {
+      setLocalBookingIds((prev) => Array.from(new Set([newApt.id, newApt.patientId, ...prev].filter(Boolean))));
+    }
 
     // Send notification to patient & doctor
     const notif: SystemNotification = {
-      id: `notif-${Date.now()}`,
-      userId: newApt.patientId,
+      id: `notif-pat-${Date.now()}`,
+      userId: newApt.patientId || newApt.patientEmail || newApt.id,
       title: 'Appointment Confirmed',
-      message: `Your ${newApt.service} (${newApt.type === 'offline' ? 'In-Clinic at Tak Mohalla Road' : 'Online Call'}) on ${newApt.date} at ${newApt.timeSlot} is confirmed with Yehya Hassan.`,
+      message: `Your ${newApt.service} (${newApt.type === 'offline' ? 'In-Clinic at Tak Mohalla Road' : 'Online Call'}) on ${newApt.date} at ${newApt.timeSlot} is confirmed with Yehya Hassan (ID: ${newApt.id}).`,
       date: 'Just now',
       read: false,
       type: 'appointment'
@@ -1013,45 +1340,102 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       id: `notif-doc-${Date.now()}`,
       userId: '32d5ebbd-476a-4199-b9fe-4c2410ffa230',
       title: 'New Patient Booking',
-      message: `New booking: ${newApt.patientName} (${newApt.patientPhone}) for ${newApt.date} at ${newApt.timeSlot}.`,
+      message: `${newApt.patientName} (${newApt.patientPhone}) booked ${newApt.type === 'offline' ? 'In-Clinic' : 'Online'} slot on ${newApt.date} at ${newApt.timeSlot} [${newApt.id}].`,
       date: 'Just now',
       read: false,
       type: 'appointment'
     };
 
+    seenNotifIdsRef.current.add(notif.id);
+    seenNotifIdsRef.current.add(adminNotif.id);
     setNotifications((prev) => [adminNotif, notif, ...prev]);
 
-    // Persist synchronously to Supabase DB so Doctor/Admin sees it across all devices immediately
+    // Persist synchronously to Supabase DB and broadcast live to Doctor/Admin immediately
+    let cloudSynced = false;
+    let syncError: string | undefined;
+
     if (isSupabaseConfigured) {
-      const [aptSaved] = await Promise.all([
-        dbService.createAppointment(newApt),
+      const [aptResult] = await Promise.all([
+        dbService.createAppointmentDetailed(newApt),
         dbService.createNotification(notif).catch(() => false),
         dbService.createNotification(adminNotif).catch(() => false)
       ]);
 
-      if (aptSaved) {
+      cloudSynced = aptResult.success;
+      syncError = aptResult.error;
+
+      if (aptResult.success) {
         removePendingAptId(newApt.id);
+        setPendingSyncCount(getPendingAptIds().length);
+        setAppointmentSyncError(null);
+      } else if (aptResult.error) {
+        setAppointmentSyncError(aptResult.error);
       }
+
+      broadcastLiveEvent('appointment_created', { appointment: newApt });
+      broadcastLiveEvent('notification_created', { notification: adminNotif });
     }
 
-    return newApt;
+    return {
+      ...newApt,
+      _cloudSynced: cloudSynced,
+      _syncError: syncError
+    };
   };
 
   const updateAppointmentStatus = (id: string, status: Appointment['status']) => {
+    const targetApt = appointmentsRef.current.find((a) => a.id === id);
+
     setAppointments((prev) =>
       prev.map((apt) => (apt.id === id ? { ...apt, status } : apt))
     );
 
     if (isSupabaseConfigured) {
       dbService.updateAppointmentStatus(id, status).catch(console.warn);
+      broadcastLiveEvent('appointment_updated', { id, status });
+    }
+
+    // Notify patient when Doctor confirms, completes, or cancels an appointment
+    if (targetApt) {
+      const statusLabel =
+        status === 'confirmed'
+          ? 'Confirmed'
+          : status === 'completed'
+          ? 'Completed'
+          : status === 'cancelled'
+          ? 'Cancelled / Needs Reschedule'
+          : 'Updated';
+
+      const statusNotif: SystemNotification = {
+        id: `notif-status-${Date.now()}`,
+        userId:
+          targetApt.patientId && targetApt.patientId !== 'guest'
+            ? targetApt.patientId
+            : targetApt.patientEmail || 'all',
+        title: `Appointment ${statusLabel}`,
+        message: `Yehya Hassan marked your ${targetApt.service} consultation on ${targetApt.date} (${targetApt.timeSlot}) [${targetApt.id}] as ${status.toUpperCase()}.`,
+        date: 'Just now',
+        read: false,
+        type: 'appointment'
+      };
+
+      seenNotifIdsRef.current.add(statusNotif.id);
+      setNotifications((prev) => [statusNotif, ...prev]);
+
+      if (isSupabaseConfigured) {
+        dbService.createNotification(statusNotif).catch(() => {});
+        broadcastLiveEvent('notification_created', { notification: statusNotif });
+      }
     }
   };
 
   const deleteAppointment = (id: string) => {
     removePendingAptId(id);
+    setPendingSyncCount(getPendingAptIds().length);
     setAppointments((prev) => prev.filter((apt) => apt.id !== id));
     if (isSupabaseConfigured) {
       dbService.deleteAppointment(id).catch(console.warn);
+      broadcastLiveEvent('appointment_deleted', { id });
     }
   };
 
@@ -1122,8 +1506,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const clearNotifications = () => {
-    setNotifications([]);
+  const markAllNotificationsAsRead = (ids?: string[]) => {
+    const targetIds = ids && ids.length > 0 ? new Set(ids) : null;
+    const idsToUpdate: string[] = [];
+
+    setNotifications((prev) =>
+      prev.map((n) => {
+        if ((!targetIds || targetIds.has(n.id)) && !n.read) {
+          idsToUpdate.push(n.id);
+          return { ...n, read: true };
+        }
+        return n;
+      })
+    );
+
+    if (isSupabaseConfigured && idsToUpdate.length > 0) {
+      dbService.markAllNotificationsRead(idsToUpdate).catch(console.warn);
+    }
+  };
+
+  const clearNotifications = (ids?: string[]) => {
+    const toRemove = ids && ids.length > 0 ? ids : notifications.map((n) => n.id);
+    const removeSet = new Set(toRemove);
+    setNotifications((prev) => prev.filter((n) => !removeSet.has(n.id)));
+
+    if (isSupabaseConfigured && toRemove.length > 0) {
+      dbService.deleteNotifications(toRemove).catch(console.warn);
+    }
   };
 
   const broadcastNotification = (title: string, message: string, targetUserId: string = 'all') => {
@@ -1136,10 +1545,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       read: false,
       type: 'system'
     };
+    seenNotifIdsRef.current.add(notif.id);
     setNotifications((prev) => [notif, ...prev]);
 
     if (isSupabaseConfigured) {
       dbService.createNotification(notif).catch(console.warn);
+      broadcastLiveEvent('notification_created', { notification: notif });
     }
   };
 
@@ -1199,10 +1610,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         generatePin,
         revokePin,
         appointments,
+        localBookingIds,
         bookAppointment,
         updateAppointmentStatus,
         deleteAppointment,
         refreshAppointments: syncAppointmentsFromCloud,
+        lastAppointmentsSyncAt,
+        appointmentSyncError,
+        pendingSyncCount,
+        realtimeStatus,
         articles,
         publishArticle,
         deleteArticle,
@@ -1211,8 +1627,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         deleteMoment,
         notifications,
         markNotificationAsRead,
+        markAllNotificationsAsRead,
         clearNotifications,
         broadcastNotification,
+        refreshNotifications: syncNotificationsFromCloud,
+        soundAlertsEnabled,
+        setSoundAlertsEnabled,
+        liveToast,
+        dismissLiveToast,
         pinModalOpen,
         setPinModalOpen,
         bookingModalOpen,

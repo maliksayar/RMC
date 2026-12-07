@@ -69,8 +69,8 @@ export const dbService = {
   // ===============================
   // APPOINTMENTS
   // ===============================
-  async getAppointments(): Promise<Appointment[] | null> {
-    if (!isSupabaseConfigured) return null;
+  async getAppointmentsWithStatus(): Promise<{ data: Appointment[] | null; error?: string }> {
+    if (!isSupabaseConfigured) return { data: null, error: 'Supabase not configured' };
     try {
       const { data, error } = await supabase
         .from('appointments')
@@ -78,65 +78,98 @@ export const dbService = {
         .order('created_at', { ascending: false });
 
       if (error || !data) {
+        const msg = error ? `${error.code ? `[${error.code}] ` : ''}${error.message}` : 'No data returned';
         if (error) console.error('Supabase getAppointments error:', error);
-        return null;
+        return { data: null, error: msg };
       }
 
-      return data.map((item) => ({
-        id: item.id,
-        patientId: item.patient_id || 'guest',
-        patientName: item.patient_name || 'Patient',
-        patientPhone: item.patient_phone || '',
-        patientEmail: item.patient_email || '',
-        service: item.service || 'Psychotherapy',
-        treatmentArea: item.treatment_area || undefined,
-        type: item.type || 'offline',
-        date: item.date || '',
-        timeSlot: item.time_slot || '',
-        status: item.status || 'confirmed',
-        notes: item.notes || '',
-        createdAt: item.created_at || new Date().toISOString()
-      }));
-    } catch (e) {
+      return {
+        data: data.map((item) => ({
+          id: item.id,
+          patientId: item.patient_id || 'guest',
+          patientName: item.patient_name || 'Patient',
+          patientPhone: item.patient_phone || '',
+          patientEmail: item.patient_email || '',
+          service: item.service || 'Psychotherapy',
+          treatmentArea: item.treatment_area || undefined,
+          type: item.type || 'offline',
+          date: item.date || '',
+          timeSlot: item.time_slot || '',
+          status: item.status || 'confirmed',
+          notes: item.notes || '',
+          createdAt: item.created_at || new Date().toISOString()
+        }))
+      };
+    } catch (e: any) {
       console.warn('Supabase getAppointments error:', e);
-      return null;
+      return { data: null, error: e?.message || 'Failed loading appointments from Supabase' };
     }
   },
 
-  async createAppointment(apt: Appointment): Promise<boolean> {
-    if (!isSupabaseConfigured) return false;
-    try {
-      const payload = {
-        id: apt.id,
-        patient_id: apt.patientId || 'guest',
-        patient_name: apt.patientName || 'Patient',
-        patient_phone: apt.patientPhone || '',
-        patient_email: apt.patientEmail || 'patient@realitymindclinic.com',
-        service: apt.service || 'Psychotherapy',
-        // Ensure NOT NULL schema constraint on treatment_area is always satisfied
-        treatment_area: apt.treatmentArea || apt.service || 'General Consultation',
-        type: apt.type || 'offline',
-        date: apt.date,
-        time_slot: apt.timeSlot,
-        status: apt.status || 'confirmed',
-        notes: apt.notes || '',
-        created_at: apt.createdAt || new Date().toISOString()
-      };
+  async getAppointments(): Promise<Appointment[] | null> {
+    const res = await this.getAppointmentsWithStatus();
+    return res.data;
+  },
 
-      const { error } = await supabase.from('appointments').insert(payload);
+  async createAppointmentDetailed(apt: Appointment): Promise<{ success: boolean; error?: string }> {
+    if (!isSupabaseConfigured) return { success: false, error: 'Supabase not configured' };
 
-      if (error) {
-        // 23505 = unique_violation (appointment already stored in Supabase)
-        if (error.code === '23505') return true;
+    const candidate: Record<string, any> = {
+      id: apt.id,
+      patient_id: apt.patientId || 'guest',
+      patient_name: apt.patientName || 'Patient',
+      patient_phone: apt.patientPhone || '',
+      patient_email: apt.patientEmail || 'patient@realitymindclinic.com',
+      service: apt.service || 'Psychotherapy',
+      treatment_area: apt.treatmentArea || apt.service || 'General Consultation',
+      type: apt.type || 'offline',
+      date: apt.date,
+      time_slot: apt.timeSlot,
+      status: apt.status || 'confirmed',
+      notes: apt.notes || '',
+      created_at: apt.createdAt || new Date().toISOString()
+    };
+
+    let lastError = '';
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        const { error } = await supabase.from('appointments').insert({ ...candidate });
+        if (!error) return { success: true };
+
+        // 23505 = unique_violation (appointment already exists in Supabase)
+        if (error.code === '23505') return { success: true };
+
+        lastError = `${error.code ? `[${error.code}] ` : ''}${error.message}`;
+        const lowerMsg = (error.message || '').toLowerCase();
+
+        // Adapt automatically to UUID / FK / missing-column differences on legacy tables
+        if ((error.code === '22P02' || error.code === '23503' || lowerMsg.includes('uuid')) && candidate.patient_id !== null) {
+          candidate.patient_id = null;
+          continue;
+        }
+
+        const missingColMatch = error.message?.match(/Could not find the '([^']+)' column/i) ||
+          error.message?.match(/column "([^"]+)" of relation "appointments" does not exist/i);
+        if (missingColMatch && missingColMatch[1] && missingColMatch[1] in candidate) {
+          delete candidate[missingColMatch[1]];
+          continue;
+        }
+
         console.error('Supabase createAppointment error:', error);
-        return false;
+        return { success: false, error: lastError };
+      } catch (e: any) {
+        lastError = e?.message || 'Network or unexpected Supabase error';
+        console.warn('Supabase createAppointment exception:', e);
+        return { success: false, error: lastError };
       }
-
-      return true;
-    } catch (e) {
-      console.warn('Supabase createAppointment error:', e);
-      return false;
     }
+
+    return { success: false, error: lastError || 'Failed inserting appointment into Supabase' };
+  },
+
+  async createAppointment(apt: Appointment): Promise<boolean> {
+    const res = await this.createAppointmentDetailed(apt);
+    return res.success;
   },
 
   async updateAppointmentStatus(id: string, status: Appointment['status']): Promise<boolean> {
@@ -445,7 +478,10 @@ export const dbService = {
         query = query.or(`user_id.eq.${userId},user_id.eq.all`);
       }
       const { data, error } = await query;
-      if (error || !data) return null;
+      if (error || !data) {
+        if (error) console.warn('Supabase getNotifications error:', error);
+        return null;
+      }
 
       return data.map((item) => ({
         id: item.id,
@@ -453,8 +489,8 @@ export const dbService = {
         title: item.title,
         message: item.message,
         date: item.date,
-        read: item.read,
-        type: item.type
+        read: Boolean(item.read),
+        type: item.type || 'system'
       }));
     } catch (e) {
       console.warn('Supabase getNotifications error:', e);
@@ -475,7 +511,12 @@ export const dbService = {
         type: notif.type
       });
 
-      return !error;
+      if (error) {
+        if (error.code === '23505') return true;
+        console.warn('Supabase createNotification error:', error);
+        return false;
+      }
+      return true;
     } catch (e) {
       console.warn('Supabase createNotification error:', e);
       return false;
@@ -493,6 +534,36 @@ export const dbService = {
       return !error;
     } catch (e) {
       console.warn('Supabase markNotificationRead error:', e);
+      return false;
+    }
+  },
+
+  async markAllNotificationsRead(ids: string[]): Promise<boolean> {
+    if (!isSupabaseConfigured || ids.length === 0) return false;
+    try {
+      const { error } = await supabase
+        .from('notifications')
+        .update({ read: true })
+        .in('id', ids);
+
+      return !error;
+    } catch (e) {
+      console.warn('Supabase markAllNotificationsRead error:', e);
+      return false;
+    }
+  },
+
+  async deleteNotifications(ids: string[]): Promise<boolean> {
+    if (!isSupabaseConfigured || ids.length === 0) return false;
+    try {
+      const { error } = await supabase
+        .from('notifications')
+        .delete()
+        .in('id', ids);
+
+      return !error;
+    } catch (e) {
+      console.warn('Supabase deleteNotifications error:', e);
       return false;
     }
   },
