@@ -22,6 +22,7 @@ import { ArticleModal } from './components/ArticleModal';
 import { AuthModal } from './components/AuthModal';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { RealtimeToast } from './components/RealtimeToast';
+import { ConfirmDialog } from './components/ConfirmDialog';
 
 // Dynamic role-based router for generic /portal or /dashboard paths
 const RolePortalRedirect: React.FC = () => {
@@ -42,6 +43,8 @@ const ScrollToTop: React.FC = () => {
 };
 
 export const AppContent: React.FC = () => {
+  const { confirmDialog, closeConfirmDialog } = useApp();
+
   return (
     <div className="flex flex-col min-h-screen bg-[#fafafa] text-[#121212] selection:bg-neutral-900 selection:text-white">
       <ScrollToTop />
@@ -107,6 +110,7 @@ export const AppContent: React.FC = () => {
       <ArticleModal />
       <AuthModal />
       <RealtimeToast />
+      <ConfirmDialog dialog={confirmDialog} onClose={closeConfirmDialog} />
     </div>
   );
 };

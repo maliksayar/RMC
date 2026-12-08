@@ -21,7 +21,6 @@ export const PinUnlockModal: React.FC = () => {
     setPinModalOpen,
     verifyAndUnlockPin,
     activeUnlockedPin,
-    pins,
     unlockedVideoIds,
     currentUser
   } = useApp();
@@ -67,11 +66,6 @@ export const PinUnlockModal: React.FC = () => {
       setErrorMsg(result.message);
       setSuccessMsg('');
     }
-  };
-
-  const handleQuickFill = (code: string) => {
-    setPinCode(code);
-    handleUnlock(code);
   };
 
   const handleClose = () => {
@@ -158,7 +152,7 @@ export const PinUnlockModal: React.FC = () => {
 
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-neutral-700 mb-1.5">
-                  Enter 6-Character Access PIN
+                  Enter Private Access PIN
                 </label>
                 <div className="flex flex-col sm:flex-row gap-2">
                   <input
@@ -169,7 +163,8 @@ export const PinUnlockModal: React.FC = () => {
                       setErrorMsg('');
                     }}
                     onKeyDown={(e) => e.key === 'Enter' && handleUnlock()}
-                    placeholder="e.g. RMC-2026 or 123456"
+                    placeholder="Enter your private access PIN"
+                    autoComplete="off"
                     className="flex-1 min-w-0 uppercase font-mono tracking-widest px-3.5 py-2.5 text-sm border border-neutral-300 rounded focus:outline-hidden focus:border-black focus:ring-1 focus:ring-black bg-neutral-50/50"
                   />
                   <button
@@ -195,40 +190,6 @@ export const PinUnlockModal: React.FC = () => {
                     <span>{successMsg}</span>
                   </div>
                 )}
-              </div>
-
-              {/* Sample PIN shortcuts for testing / presentation */}
-              <div className="border-t border-neutral-100 pt-4">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 block mb-2">
-                  Demo Prescription PINs (Click to test):
-                </span>
-                <div className="grid grid-cols-1 gap-2">
-                  {pins.slice(0, 3).map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => handleQuickFill(p.code)}
-                      className="text-left p-2 rounded border border-neutral-200 hover:border-black hover:bg-neutral-50 transition-all flex items-center justify-between group text-xs"
-                    >
-                      <div className="min-w-0 flex-1 pr-2">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-mono font-bold text-neutral-900 group-hover:underline">
-                            {p.code}
-                          </span>
-                          <span className="text-[10px] text-neutral-500 truncate">
-                            for {p.patientName}
-                          </span>
-                        </div>
-                        <p className="text-[10px] text-neutral-500 truncate">
-                          {p.notes}
-                        </p>
-                      </div>
-                      <span className="text-[10px] bg-neutral-100 text-neutral-800 font-semibold px-2 py-0.5 rounded shrink-0">
-                        {p.assignedVideoIds.length} Videos
-                      </span>
-                    </button>
-                  ))}
-                </div>
               </div>
             </>
           )}

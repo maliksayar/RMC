@@ -38,6 +38,7 @@ export const ResourcesPage: React.FC = () => {
     setActiveVideo,
     addIntervention,
     deleteIntervention,
+    requestConfirm,
     role,
     isAdmin
   } = useApp();
@@ -530,11 +531,14 @@ export const ResourcesPage: React.FC = () => {
                     {(isAdmin || role === 'psychologist') && (
                       <button
                         type="button"
-                        onClick={() => {
-                          if (confirm(`Remove "${video.title}" from library?`)) {
-                            deleteIntervention(video.id);
-                          }
-                        }}
+                        onClick={() =>
+                          requestConfirm({
+                            title: 'Delete Intervention Video?',
+                            message: `Are you sure you want to permanently remove "${video.title}" from the clinic video library and database?`,
+                            confirmLabel: 'Yes, Delete',
+                            onConfirm: () => deleteIntervention(video.id)
+                          })
+                        }
                         className="p-2.5 border border-neutral-200 hover:border-rose-400 text-neutral-400 hover:text-rose-600 rounded transition-colors cursor-pointer"
                         title="Admin: Delete Video"
                       >
@@ -653,11 +657,14 @@ export const ResourcesPage: React.FC = () => {
                   {(isAdmin || role === 'psychologist') && (
                     <button
                       type="button"
-                      onClick={() => {
-                        if (confirm(`Remove "${video.title}" from library?`)) {
-                          deleteIntervention(video.id);
-                        }
-                      }}
+                      onClick={() =>
+                        requestConfirm({
+                          title: 'Delete Educational Video?',
+                          message: `Are you sure you want to permanently remove "${video.title}" from the video library and database?`,
+                          confirmLabel: 'Yes, Delete',
+                          onConfirm: () => deleteIntervention(video.id)
+                        })
+                      }
                       className="p-2.5 border border-neutral-200 hover:border-rose-400 text-neutral-400 hover:text-rose-600 rounded transition-colors cursor-pointer"
                       title="Admin: Delete Video"
                     >
@@ -843,7 +850,7 @@ export const ResourcesPage: React.FC = () => {
                   disabled={modalIsUploading}
                   className="w-full sm:w-auto px-6 py-2.5 sm:py-2 bg-black text-white rounded text-xs font-semibold uppercase tracking-wider hover:bg-neutral-800 disabled:opacity-50 cursor-pointer shadow-xs"
                 >
-                  {modalIsUploading ? 'Uploading Video...' : 'Add Video to Library'}
+                  {modalIsUploading ? 'Uploading Media...' : 'Add Video to Library'}
                 </button>
               </div>
             </form>

@@ -39,13 +39,14 @@ import {
   RefreshCw,
   User as UserIcon,
   Volume2,
-  VolumeX
+  VolumeX,
+  Image as ImageIcon
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { Appointment, AccessPin, InterventionVideo, BlogArticle, ClinicService, TreatmentArea } from '../types';
 import { cloudinaryService, isCloudinaryConfigured } from '../lib/cloudinaryService';
 import { parseVideoSource, isValidVideoUrl, DEFAULT_VIDEO_THUMBNAIL } from '../lib/videoUtils';
-import { VideoSourceSelector } from '../components/VideoSourceSelector';
+import { VideoSourceSelector, ThumbnailSelector } from '../components/VideoSourceSelector';
 import {
   buildDoctorToPatientWhatsAppUrl,
   buildDoctorBookingWhatsAppUrl,
@@ -193,6 +194,7 @@ NOTIFY pgrst, 'reload schema';`;
 export const AdminDashboard: React.FC = () => {
   const {
     currentUser,
+    registeredUsers,
     appointments,
     updateAppointmentStatus,
     bookAppointment,
@@ -205,6 +207,7 @@ export const AdminDashboard: React.FC = () => {
     pins,
     generatePin,
     revokePin,
+    deletePin,
     interventions,
     addIntervention,
     deleteIntervention,
@@ -217,6 +220,7 @@ export const AdminDashboard: React.FC = () => {
     deleteMoment,
     notifications,
     rawNotifications,
+    isVisibleNotification,
     markNotificationAsRead,
     markAllNotificationsAsRead,
     clearNotifications,
@@ -228,7 +232,8 @@ export const AdminDashboard: React.FC = () => {
     broadcastNotification,
     isSupabaseLive,
     setActiveVideo,
-    updateUserProfile
+    updateUserProfile,
+    requestConfirm
   } = useApp();
 
   const [searchParams, setSearchParams] = useSearchParams();
@@ -319,6 +324,7 @@ export const AdminDashboard: React.FC = () => {
   }, [activeTab]);
 
   // PIN Generation state
+  const [pinTargetPatientId, setPinTargetPatientId] = useState('');
   const [newPatientName, setNewPatientName] = useState('');
   const [pinPatientPhone, setPinPatientPhone] = useState('');
   const [selectedVideos, setSelectedVideos] = useState<string[]>([]);
@@ -340,6 +346,11 @@ export const AdminDashboard: React.FC = () => {
   const [selectedVideoUrl, setSelectedVideoUrl] = useState<string>('');
   const [selectedVideoThumbnail, setSelectedVideoThumbnail] = useState<string>('');
   const [videoUploadError, setVideoUploadError] = useState<string>('');
+
+  // Quick-Edit Thumbnail State for Existing Videos
+  const [editingThumbVideo, setEditingThumbVideo] = useState<InterventionVideo | null>(null);
+  const [editingThumbValue, setEditingThumbValue] = useState<string>('');
+  const [isUpdatingThumb, setIsUpdatingThumb] = useState<boolean>(false);
 
   // New Article State
   const [showAddArticleModal, setShowAddArticleModal] = useState(false);
@@ -393,8 +404,15 @@ export const AdminDashboard: React.FC = () => {
       return;
     }
 
-    const created = generatePin(newPatientName, selectedVideos, expiryDays, pinNotes);
+    const created = generatePin(
+      newPatientName,
+      selectedVideos,
+      expiryDays,
+      pinNotes,
+      pinTargetPatientId || undefined
+    );
     setGeneratedPinNotice({ ...created, patientPhone: pinPatientPhone.trim() || undefined });
+    setPinTargetPatientId('');
     setNewPatientName('');
     setPinPatientPhone('');
     setPinNotes('');
@@ -596,17 +614,49 @@ export const AdminDashboard: React.FC = () => {
     }, 8000);
   };
 
+  // Combined deduplicated list of registered patients & booked patients for private targeting
+  const patientRecipientOptions = Array.from(
+    new Map(
+      [
+        ...registeredUsers
+          .filter((u) => u.role !== 'admin' && u.role !== 'psychologist' && (u.id || u.email))
+          .map((u) => ({
+            id: u.id || u.email,
+            name: u.name,
+            phone: u.phone || '',
+            subtitle: u.phone || u.email || 'Registered Account'
+          })),
+        ...appointments
+          .filter((a) => a.patientName)
+          .map((a) => ({
+            id: a.patientId && a.patientId !== 'guest' ? a.patientId : (a.patientEmail || a.id),
+            name: a.patientName,
+            phone: a.patientPhone || '',
+            subtitle: a.patientPhone || a.patientEmail || a.date
+          }))
+      ].map((entry) => [entry.id, entry])
+    ).values()
+  );
+
   // Filtered Notifications for Admin Center
-  const adminUnreadCount = notifications.filter((n) => !n.read).length;
-  const filteredAdminNotifications = rawNotifications.filter((n) => {
-    if (notifHistoryFilter === 'bookings') {
-      return n.type === 'appointment' || n.title === 'New Patient Booking';
-    }
-    if (notifHistoryFilter === 'broadcasts') {
-      return n.userId === 'all' || n.type === 'system';
-    }
-    return true;
-  });
+  const doctorInboxNotifications = notifications.filter(isVisibleNotification);
+  const adminUnreadCount = doctorInboxNotifications.filter((n) => !n.read).length;
+  const filteredAdminNotifications = rawNotifications
+    .filter((n) => !(n.type === 'pin' && n.userId === 'all'))
+    .filter((n) => {
+      if (notifHistoryFilter === 'bookings') {
+        return n.title === 'New Patient Booking';
+      }
+      if (notifHistoryFilter === 'broadcasts') {
+        return n.userId === 'all' || n.type === 'system';
+      }
+      return (
+        isVisibleNotification(n) ||
+        n.userId === 'all' ||
+        n.type === 'system' ||
+        (n.type === 'pin' && n.title.includes('Private'))
+      );
+    });
 
   // Filtered Appointments
   const filteredAppointments = appointments.filter((apt) => {
@@ -779,7 +829,7 @@ export const AdminDashboard: React.FC = () => {
           { id: 'videos', label: 'Interventions Library', icon: Video, count: interventions.length },
           { id: 'articles', label: 'Articles & Guides', icon: FileText, count: articles.length },
           { id: 'moments', label: 'Words & Moments', icon: Sparkles, count: moments.length },
-          { id: 'broadcast', label: 'Notification Center', icon: Bell, count: notifications.length },
+          { id: 'broadcast', label: 'Notification Center', icon: Bell, count: doctorInboxNotifications.length },
           { id: 'profile', label: 'Doctor Profile', icon: UserIcon, count: null }
         ].map((tab) => {
           const Icon = tab.icon;
@@ -1250,11 +1300,14 @@ export const AdminDashboard: React.FC = () => {
 
                       <button
                         type="button"
-                        onClick={() => {
-                          if (window.confirm(`Are you sure you want to delete appointment for ${apt.patientName}?`)) {
-                            deleteAppointment(apt.id);
-                          }
-                        }}
+                        onClick={() =>
+                          requestConfirm({
+                            title: 'Delete Appointment?',
+                            message: `Are you sure you want to permanently delete the appointment for ${apt.patientName} (${apt.date} at ${apt.timeSlot})?`,
+                            confirmLabel: 'Yes, Delete',
+                            onConfirm: () => deleteAppointment(apt.id)
+                          })
+                        }
                         className="p-1.5 border border-neutral-300 text-neutral-400 hover:text-red-600 hover:border-red-300 rounded-lg transition-colors"
                         title="Delete Appointment"
                       >
@@ -1332,6 +1385,34 @@ export const AdminDashboard: React.FC = () => {
             )}
 
             <form onSubmit={handleCreatePin} className="space-y-4">
+              {patientRecipientOptions.length > 0 && (
+                <div>
+                  <label className="block text-xs font-bold uppercase text-neutral-700 mb-1">
+                    Link to Patient Account (Optional · Private Notification)
+                  </label>
+                  <select
+                    value={pinTargetPatientId}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPinTargetPatientId(val);
+                      const matched = patientRecipientOptions.find((p) => p.id === val);
+                      if (matched) {
+                        setNewPatientName(matched.name);
+                        if (matched.phone) setPinPatientPhone(matched.phone);
+                      }
+                    }}
+                    className="w-full px-3 py-2 border border-neutral-300 rounded-lg text-xs focus:outline-hidden focus:border-black bg-white"
+                  >
+                    <option value="">Manual entry only (share code privately offline / WhatsApp)</option>
+                    {patientRecipientOptions.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.subtitle})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-bold uppercase text-neutral-700 mb-1">
                   Patient Full Name *
@@ -1524,12 +1605,36 @@ export const AdminDashboard: React.FC = () => {
                     {pin.status === 'active' && (
                       <button
                         type="button"
-                        onClick={() => revokePin(pin.id)}
-                        className="px-2.5 py-1.5 rounded-lg border border-red-300 text-red-700 hover:bg-red-50 text-xs font-medium"
+                        onClick={() =>
+                          requestConfirm({
+                            title: 'Revoke Access PIN?',
+                            message: `Are you sure you want to revoke PIN ${pin.code} issued for ${pin.patientName}? They will no longer be able to unlock assigned videos with this code.`,
+                            confirmLabel: 'Yes, Revoke',
+                            tone: 'warning',
+                            onConfirm: () => revokePin(pin.id)
+                          })
+                        }
+                        className="px-2.5 py-1.5 rounded-lg border border-amber-300 text-amber-800 hover:bg-amber-50 text-xs font-medium"
                       >
                         Revoke
                       </button>
                     )}
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        requestConfirm({
+                          title: 'Delete Access PIN?',
+                          message: `Are you sure you want to permanently delete PIN ${pin.code} (${pin.patientName}) from the database?`,
+                          confirmLabel: 'Yes, Delete',
+                          onConfirm: () => deletePin(pin.id)
+                        })
+                      }
+                      className="p-1.5 rounded-lg border border-neutral-300 text-neutral-400 hover:text-red-600 hover:border-red-300 transition-colors"
+                      title="Delete PIN"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 </div>
               ))}
@@ -1711,7 +1816,19 @@ export const AdminDashboard: React.FC = () => {
                     <span className="text-[10px] text-neutral-400 font-mono truncate max-w-[140px] sm:max-w-[180px]">
                       ID: {video.id}
                     </span>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingThumbVideo(video);
+                          setEditingThumbValue(video.thumbnailUrl || '');
+                        }}
+                        className="text-xs font-semibold text-neutral-700 hover:text-black inline-flex items-center gap-1 underline"
+                        title="Change video thumbnail"
+                      >
+                        <ImageIcon className="w-3 h-3" />
+                        <span>Thumbnail</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => updateIntervention(video.id, { isRestricted: !video.isRestricted })}
@@ -1721,7 +1838,14 @@ export const AdminDashboard: React.FC = () => {
                       </button>
                       <button
                         type="button"
-                        onClick={() => deleteIntervention(video.id)}
+                        onClick={() =>
+                          requestConfirm({
+                            title: 'Delete Intervention Video?',
+                            message: `Are you sure you want to permanently delete "${video.title}" from the clinic video library and database?`,
+                            confirmLabel: 'Yes, Delete',
+                            onConfirm: () => deleteIntervention(video.id)
+                          })
+                        }
                         className="text-red-600 hover:text-red-800 p-1"
                         title="Delete Intervention"
                       >
@@ -1809,11 +1933,14 @@ export const AdminDashboard: React.FC = () => {
                       <span className="text-[10px] font-mono">ID: {article.id}</span>
                       <button
                         type="button"
-                        onClick={() => {
-                          if (window.confirm(`Delete article "${article.title}"?`)) {
-                            deleteArticle(article.id);
-                          }
-                        }}
+                        onClick={() =>
+                          requestConfirm({
+                            title: 'Delete Article?',
+                            message: `Are you sure you want to permanently delete article "${article.title}" from the database?`,
+                            confirmLabel: 'Yes, Delete',
+                            onConfirm: () => deleteArticle(article.id)
+                          })
+                        }
                         className="text-neutral-400 hover:text-red-600 p-1"
                         title="Delete Article"
                       >
@@ -1915,11 +2042,14 @@ export const AdminDashboard: React.FC = () => {
                     </span>
                     <button
                       type="button"
-                      onClick={() => {
-                        if (window.confirm('Are you sure you want to delete this moment from the homepage gallery?')) {
-                          deleteMoment(moment.id);
-                        }
-                      }}
+                      onClick={() =>
+                        requestConfirm({
+                          title: 'Delete Homepage Moment?',
+                          message: `Are you sure you want to permanently delete "${moment.title || 'this gallery photo'}" from the homepage gallery and database?`,
+                          confirmLabel: 'Yes, Delete',
+                          onConfirm: () => deleteMoment(moment.id)
+                        })
+                      }
                       className="inline-flex items-center gap-1 text-red-600 hover:text-red-800 font-semibold text-[11px] px-2 py-1 rounded hover:bg-red-50 transition-colors"
                       title="Delete Moment"
                     >
@@ -1980,18 +2110,9 @@ export const AdminDashboard: React.FC = () => {
                   className="w-full px-3 py-2 border border-neutral-300 rounded-lg text-xs focus:outline-hidden focus:border-black bg-white"
                 >
                   <option value="all">All Patients & Website Visitors (Public Broadcast)</option>
-                  {Array.from(
-                    new Map(
-                      appointments
-                        .filter((a) => a.patientName)
-                        .map((a) => [
-                          a.patientId && a.patientId !== 'guest' ? a.patientId : (a.patientEmail || a.id),
-                          a
-                        ])
-                    ).entries()
-                  ).map(([targetVal, apt]) => (
-                    <option key={targetVal} value={targetVal}>
-                      Patient: {apt.patientName} ({apt.patientPhone || apt.date})
+                  {patientRecipientOptions.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      Private Patient: {p.name} ({p.subtitle})
                     </option>
                   ))}
                 </select>
@@ -2079,16 +2200,23 @@ export const AdminDashboard: React.FC = () => {
                 {adminUnreadCount > 0 && (
                   <button
                     type="button"
-                    onClick={() => markAllNotificationsAsRead()}
+                    onClick={() => markAllNotificationsAsRead(doctorInboxNotifications.map((n) => n.id))}
                     className="px-2.5 py-1.5 bg-neutral-950 text-white rounded-lg text-[11px] font-semibold hover:bg-neutral-800"
                   >
                     Mark All Read
                   </button>
                 )}
-                {notifications.length > 0 && (
+                {doctorInboxNotifications.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => clearNotifications()}
+                    onClick={() =>
+                      requestConfirm({
+                        title: 'Clear Doctor Inbox?',
+                        message: `Are you sure you want to clear ${doctorInboxNotifications.length} alert(s) from your Doctor notification inbox?`,
+                        confirmLabel: 'Yes, Clear Inbox',
+                        onConfirm: () => clearNotifications(doctorInboxNotifications.map((n) => n.id))
+                      })
+                    }
                     className="px-2.5 py-1.5 border border-neutral-200 text-neutral-600 hover:text-red-600 rounded-lg text-[11px] font-semibold"
                   >
                     Clear All
@@ -2143,7 +2271,12 @@ export const AdminDashboard: React.FC = () => {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            deleteNotificationGlobal(notif.id);
+                            requestConfirm({
+                              title: 'Delete Notification?',
+                              message: `Are you sure you want to permanently delete "${notif.title}" from the database?`,
+                              confirmLabel: 'Yes, Delete',
+                              onConfirm: () => deleteNotificationGlobal(notif.id)
+                            });
                           }}
                           title="Delete notification globally"
                           className="text-neutral-400 hover:text-red-600 p-0.5 transition-colors"
@@ -2464,7 +2597,7 @@ export const AdminDashboard: React.FC = () => {
                   <span>Upload & Prescribe Intervention Video</span>
                 </h3>
                 <p className="text-xs text-neutral-500 mt-0.5">
-                  Upload a video file or paste a video link, and set patient PIN or public access.
+                  Upload a video file or paste a video link, customize this video&apos;s individual thumbnail, and set PIN or public access.
                 </p>
               </div>
               <button
@@ -2563,7 +2696,7 @@ export const AdminDashboard: React.FC = () => {
                   {isUploadingVideo ? (
                     <>
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      <span>Uploading to Cloudinary...</span>
+                      <span>Uploading Media...</span>
                     </>
                   ) : (
                     <>
@@ -2574,6 +2707,86 @@ export const AdminDashboard: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODAL: EDIT INDIVIDUAL VIDEO THUMBNAIL */}
+      {/* ========================================================================= */}
+      {editingThumbVideo && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-md w-full border border-neutral-200 shadow-2xl p-4 sm:p-6 space-y-4 animate-in fade-in">
+            <div className="flex items-start justify-between gap-2 border-b border-neutral-200 pb-3">
+              <div className="min-w-0">
+                <h3 className="font-serif text-base sm:text-lg font-bold text-neutral-950 flex items-center gap-2">
+                  <ImageIcon className="w-4 h-4 text-neutral-800 shrink-0" />
+                  <span>Change Video Thumbnail</span>
+                </h3>
+                <p className="text-xs text-neutral-500 mt-0.5 truncate">
+                  {editingThumbVideo.title}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingThumbVideo(null);
+                  setEditingThumbValue('');
+                }}
+                className="text-neutral-400 hover:text-black p-1 shrink-0"
+              >
+                <XCircle className="w-5 h-5" />
+              </button>
+            </div>
+
+            <ThumbnailSelector
+              value={editingThumbValue}
+              autoThumbnailUrl={
+                (editingThumbVideo.videoUrl && parseVideoSource(editingThumbVideo.videoUrl).thumbnailUrl) ||
+                DEFAULT_VIDEO_THUMBNAIL
+              }
+              onChange={(url) => setEditingThumbValue(url)}
+              onUploadingChange={setIsUpdatingThumb}
+            />
+
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2 border-t border-neutral-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingThumbVideo(null);
+                  setEditingThumbValue('');
+                }}
+                className="w-full sm:w-auto px-4 py-2 border border-neutral-300 rounded-lg text-xs font-semibold hover:border-black"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isUpdatingThumb}
+                onClick={async () => {
+                  const finalUrl =
+                    editingThumbValue.trim() ||
+                    (editingThumbVideo.videoUrl && parseVideoSource(editingThumbVideo.videoUrl).thumbnailUrl) ||
+                    DEFAULT_VIDEO_THUMBNAIL;
+                  await updateIntervention(editingThumbVideo.id, { thumbnailUrl: finalUrl });
+                  setEditingThumbVideo(null);
+                  setEditingThumbValue('');
+                }}
+                className="w-full sm:w-auto justify-center px-5 py-2.5 sm:py-2 bg-neutral-950 text-white rounded-lg text-xs font-semibold uppercase tracking-wider hover:bg-neutral-800 disabled:opacity-50 flex items-center gap-1.5"
+              >
+                {isUpdatingThumb ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Uploading Thumbnail...</span>
+                  </>
+                ) : (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Save Thumbnail</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </div>
       )}

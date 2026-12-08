@@ -140,12 +140,18 @@ CREATE TABLE IF NOT EXISTS public.access_pins (
 
 ALTER TABLE public.access_pins ENABLE ROW LEVEL SECURITY;
 
-DROP POLICY IF EXISTS "Access pins are viewable by anyone" ON public.access_pins;
+DO $$
+DECLARE p RECORD;
+BEGIN
+  FOR p IN (SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'access_pins') LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.access_pins', p.policyname);
+  END LOOP;
+END $$;
+
 CREATE POLICY "Access pins are viewable by anyone"
   ON public.access_pins FOR SELECT
   USING (true);
 
-DROP POLICY IF EXISTS "Psychologist or authenticated users can manage pins" ON public.access_pins;
 CREATE POLICY "Psychologist or authenticated users can manage pins"
   ON public.access_pins FOR ALL
   USING (true)
@@ -182,12 +188,18 @@ CREATE TABLE IF NOT EXISTS public.interventions (
 
 ALTER TABLE public.interventions ENABLE ROW LEVEL SECURITY;
 
-DROP POLICY IF EXISTS "Interventions are viewable by everyone" ON public.interventions;
+DO $$
+DECLARE p RECORD;
+BEGIN
+  FOR p IN (SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'interventions') LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.interventions', p.policyname);
+  END LOOP;
+END $$;
+
 CREATE POLICY "Interventions are viewable by everyone"
   ON public.interventions FOR SELECT
   USING (true);
 
-DROP POLICY IF EXISTS "Allow managing interventions" ON public.interventions;
 CREATE POLICY "Allow managing interventions"
   ON public.interventions FOR ALL
   USING (true)
@@ -212,12 +224,18 @@ CREATE TABLE IF NOT EXISTS public.articles (
 
 ALTER TABLE public.articles ENABLE ROW LEVEL SECURITY;
 
-DROP POLICY IF EXISTS "Articles are viewable by everyone" ON public.articles;
+DO $$
+DECLARE p RECORD;
+BEGIN
+  FOR p IN (SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'articles') LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.articles', p.policyname);
+  END LOOP;
+END $$;
+
 CREATE POLICY "Articles are viewable by everyone"
   ON public.articles FOR SELECT
   USING (true);
 
-DROP POLICY IF EXISTS "Allow managing articles" ON public.articles;
 CREATE POLICY "Allow managing articles"
   ON public.articles FOR ALL
   USING (true)
@@ -291,12 +309,18 @@ CREATE TABLE IF NOT EXISTS public.moments (
 
 ALTER TABLE public.moments ENABLE ROW LEVEL SECURITY;
 
-DROP POLICY IF EXISTS "Moments are viewable by everyone" ON public.moments;
+DO $$
+DECLARE p RECORD;
+BEGIN
+  FOR p IN (SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'moments') LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.moments', p.policyname);
+  END LOOP;
+END $$;
+
 CREATE POLICY "Moments are viewable by everyone"
   ON public.moments FOR SELECT
   USING (true);
 
-DROP POLICY IF EXISTS "Allow managing moments" ON public.moments;
 CREATE POLICY "Allow managing moments"
   ON public.moments FOR ALL
   USING (true)

@@ -92,7 +92,8 @@ export const PatientPortal: React.FC = () => {
     setPinModalOpen,
     setBookingModalOpen,
     verifyAndUnlockPin,
-    updateUserProfile
+    updateUserProfile,
+    requestConfirm
   } = useApp();
 
   const [searchParams, setSearchParams] = useSearchParams();
@@ -285,21 +286,26 @@ export const PatientPortal: React.FC = () => {
     setTimeout(() => setCbtSuccess(false), 3000);
   };
 
-  const handleDeleteRecord = (id: string) => {
-    setRecords(records.filter((r) => r.id !== id));
+  const handleDeleteRecord = (id: string, title?: string) => {
+    requestConfirm({
+      title: 'Delete Thought Record?',
+      message: `Are you sure you want to delete ${title ? `"${title}"` : 'this CBT thought record'} from your journal?`,
+      confirmLabel: 'Yes, Delete',
+      onConfirm: () => {
+        setRecords((prev) => prev.filter((r) => r.id !== id));
+      }
+    });
   };
 
   const normalizedUserPhone = (currentUser?.phone || '').replace(/\D/g, '').slice(-10);
   const normalizedUserEmail = (currentUser?.email || '').toLowerCase().trim();
-  const normalizedUserName = (currentUser?.name || '').toLowerCase().trim();
 
   const myAppointments = appointments.filter((apt) => {
     if (apt.patientId && currentUser?.id && apt.patientId === currentUser.id) return true;
-    if (localBookingIds.includes(apt.id)) return true;
+    if (!currentUser && localBookingIds.includes(apt.id)) return true;
     if (normalizedUserEmail && apt.patientEmail?.toLowerCase().trim() === normalizedUserEmail) return true;
     const aptPhoneTail = (apt.patientPhone || '').replace(/\D/g, '').slice(-10);
     if (normalizedUserPhone.length >= 10 && aptPhoneTail === normalizedUserPhone) return true;
-    if (normalizedUserName && apt.patientName?.toLowerCase().trim() === normalizedUserName) return true;
     return false;
   });
 
@@ -1145,7 +1151,7 @@ export const PatientPortal: React.FC = () => {
                         </span>
                         <button
                           type="button"
-                          onClick={() => handleDeleteRecord(r.id)}
+                          onClick={() => handleDeleteRecord(r.id, r.situation)}
                           className="text-neutral-400 hover:text-red-600 transition-colors"
                           title="Delete record"
                         >

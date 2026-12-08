@@ -21,6 +21,8 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { Appointment, AccessPin, InterventionVideo, BlogArticle } from '../types';
+import { VideoSourceSelector } from '../components/VideoSourceSelector';
+import { parseVideoSource, isValidVideoUrl, DEFAULT_VIDEO_THUMBNAIL } from '../lib/videoUtils';
 
 export const PsychologistDashboard: React.FC = () => {
   const {
@@ -36,7 +38,9 @@ export const PsychologistDashboard: React.FC = () => {
     articles,
     publishArticle,
     deleteArticle,
-    deleteAppointment
+    deleteAppointment,
+    deletePin,
+    requestConfirm
   } = useApp();
 
   const [activeTab, setActiveTab] = useState<'appointments' | 'pins' | 'videos' | 'articles'>('pins');
@@ -57,6 +61,10 @@ export const PsychologistDashboard: React.FC = () => {
   const [newVideoDuration, setNewVideoDuration] = useState('15 mins');
   const [newVideoDesc, setNewVideoDesc] = useState('');
   const [newVideoRationale, setNewVideoRationale] = useState('');
+  const [isUploadingVideo, setIsUploadingVideo] = useState(false);
+  const [selectedVideoUrl, setSelectedVideoUrl] = useState('');
+  const [selectedVideoThumbnail, setSelectedVideoThumbnail] = useState('');
+  const [videoUploadError, setVideoUploadError] = useState('');
 
   // New Article State
   const [showAddArticleModal, setShowAddArticleModal] = useState(false);
@@ -96,21 +104,45 @@ export const PsychologistDashboard: React.FC = () => {
     }
   };
 
+  const resetVideoForm = () => {
+    setShowAddVideoModal(false);
+    setNewVideoTitle('');
+    setNewVideoAssignedFor('');
+    setNewVideoDesc('');
+    setNewVideoRationale('');
+    setSelectedVideoUrl('');
+    setSelectedVideoThumbnail('');
+    setIsUploadingVideo(false);
+    setVideoUploadError('');
+  };
+
   const handleAddVideo = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newVideoTitle) return;
+    if (!newVideoTitle.trim()) return;
+
+    if (!isValidVideoUrl(selectedVideoUrl)) {
+      setVideoUploadError('Please upload a video file or paste a valid video link.');
+      return;
+    }
+
+    const parsedSource = parseVideoSource(selectedVideoUrl);
+    const finalThumbnail =
+      selectedVideoThumbnail ||
+      parsedSource.thumbnailUrl ||
+      DEFAULT_VIDEO_THUMBNAIL;
 
     addIntervention({
-      title: newVideoTitle,
+      title: newVideoTitle.trim(),
       typicallyAssignedFor: newVideoAssignedFor || 'Clinical follow-up',
       treatmentArea: 'Anxiety',
       category: newVideoCategory,
       duration: newVideoDuration,
       description: newVideoDesc || 'Tailored clinical guidance video recorded at Reality Mind Clinic.',
       clinicalRationale: newVideoRationale || 'Facilitates patient emotional recovery through systematic practice.',
-      tags: ['Clinical Guidance', 'Bijbehara'],
+      tags: ['Clinical Guidance', 'Bijbehara', parsedSource.label],
       type: 'video',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1506126613408-eca07ce68773?auto=format&fit=crop&w=800&q=80',
+      videoUrl: selectedVideoUrl,
+      thumbnailUrl: finalThumbnail,
       keySteps: [
         'Watch session in a quiet environment',
         'Follow therapist guidance carefully',
@@ -118,11 +150,7 @@ export const PsychologistDashboard: React.FC = () => {
       ]
     });
 
-    setShowAddVideoModal(false);
-    setNewVideoTitle('');
-    setNewVideoAssignedFor('');
-    setNewVideoDesc('');
-    setNewVideoRationale('');
+    resetVideoForm();
   };
 
   const handleAddArticle = (e: React.FormEvent) => {
@@ -473,12 +501,36 @@ export const PsychologistDashboard: React.FC = () => {
                           {pin.status === 'active' && (
                             <button
                               type="button"
-                              onClick={() => revokePin(pin.id)}
-                              className="text-xs text-rose-600 hover:text-rose-800 border border-rose-200 hover:border-rose-400 px-2.5 py-1 rounded"
+                              onClick={() =>
+                                requestConfirm({
+                                  title: 'Revoke Access PIN?',
+                                  message: `Are you sure you want to revoke PIN ${pin.code} issued for ${pin.patientName}? They will no longer be able to unlock videos with this code.`,
+                                  confirmLabel: 'Yes, Revoke',
+                                  tone: 'warning',
+                                  onConfirm: () => revokePin(pin.id)
+                                })
+                              }
+                              className="text-xs text-amber-700 hover:text-amber-900 border border-amber-300 hover:border-amber-500 px-2.5 py-1 rounded"
                             >
                               Revoke
                             </button>
                           )}
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              requestConfirm({
+                                title: 'Delete Access PIN?',
+                                message: `Are you sure you want to permanently delete PIN ${pin.code} (${pin.patientName}) from the database?`,
+                                confirmLabel: 'Yes, Delete',
+                                onConfirm: () => deletePin(pin.id)
+                              })
+                            }
+                            className="p-1.5 border border-neutral-300 text-neutral-400 hover:text-rose-600 rounded hover:border-rose-300"
+                            title="Delete PIN"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       </div>
                     );
@@ -600,11 +652,14 @@ export const PsychologistDashboard: React.FC = () => {
 
                     <button
                       type="button"
-                      onClick={() => {
-                        if (window.confirm(`Delete appointment for ${apt.patientName}?`)) {
-                          deleteAppointment(apt.id);
-                        }
-                      }}
+                      onClick={() =>
+                        requestConfirm({
+                          title: 'Delete Appointment?',
+                          message: `Are you sure you want to permanently delete the appointment for ${apt.patientName} (${apt.date} at ${apt.timeSlot})?`,
+                          confirmLabel: 'Yes, Delete',
+                          onConfirm: () => deleteAppointment(apt.id)
+                        })
+                      }
                       className="p-1.5 border border-neutral-300 text-neutral-400 hover:text-rose-600 rounded hover:border-rose-300"
                       title="Delete Appointment"
                     >
@@ -660,7 +715,14 @@ export const PsychologistDashboard: React.FC = () => {
                       </span>
                       <button
                         type="button"
-                        onClick={() => deleteIntervention(video.id)}
+                        onClick={() =>
+                          requestConfirm({
+                            title: 'Delete Intervention Video?',
+                            message: `Are you sure you want to permanently delete "${video.title}" from the clinic video library and database?`,
+                            confirmLabel: 'Yes, Delete',
+                            onConfirm: () => deleteIntervention(video.id)
+                          })
+                        }
                         className="text-neutral-400 hover:text-rose-600"
                         title="Delete Video"
                       >
@@ -742,11 +804,14 @@ export const PsychologistDashboard: React.FC = () => {
                     </span>
                     <button
                       type="button"
-                      onClick={() => {
-                        if (window.confirm(`Delete article "${art.title}"?`)) {
-                          deleteArticle(art.id);
-                        }
-                      }}
+                      onClick={() =>
+                        requestConfirm({
+                          title: 'Delete Article?',
+                          message: `Are you sure you want to permanently delete article "${art.title}" from the database?`,
+                          confirmLabel: 'Yes, Delete',
+                          onConfirm: () => deleteArticle(art.id)
+                        })
+                      }
                       className="text-neutral-400 hover:text-rose-600 p-1"
                       title="Delete Article"
                     >
@@ -763,9 +828,23 @@ export const PsychologistDashboard: React.FC = () => {
       {/* MODAL: ADD VIDEO */}
       {showAddVideoModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-white border border-neutral-300 w-full max-w-md rounded-lg shadow-xl p-6 space-y-4">
+          <div className="bg-white border border-neutral-300 w-full max-w-lg rounded-lg shadow-xl p-6 space-y-4 max-h-[92vh] overflow-y-auto">
             <h3 className="font-garamond text-xl font-bold">Add Clinical Intervention Video</h3>
             <form onSubmit={handleAddVideo} className="space-y-3 text-xs">
+              <VideoSourceSelector
+                onChange={({ videoUrl, thumbnailUrl, duration, suggestedTitle }) => {
+                  setSelectedVideoUrl(videoUrl);
+                  setSelectedVideoThumbnail(thumbnailUrl || '');
+                  if (duration) setNewVideoDuration(duration);
+                  if (suggestedTitle && !newVideoTitle.trim()) {
+                    setNewVideoTitle(suggestedTitle);
+                  }
+                }}
+                onUploadingChange={setIsUploadingVideo}
+                error={videoUploadError}
+                onClearError={() => setVideoUploadError('')}
+              />
+
               <div>
                 <label className="block font-bold mb-1">Video Title *</label>
                 <input
@@ -829,16 +908,17 @@ export const PsychologistDashboard: React.FC = () => {
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowAddVideoModal(false)}
+                  onClick={resetVideoForm}
                   className="px-4 py-2 border rounded"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-black text-white rounded font-semibold"
+                  disabled={isUploadingVideo}
+                  className="px-4 py-2 bg-black text-white rounded font-semibold disabled:opacity-50"
                 >
-                  Save & Encrypt
+                  {isUploadingVideo ? 'Uploading Media...' : 'Save & Encrypt'}
                 </button>
               </div>
             </form>

@@ -10,11 +10,54 @@ import {
 } from '../types';
 
 // Convert DB snake_case to frontend camelCase & vice-versa
+async function deleteRowById(table: string, id: string): Promise<{ success: boolean; error?: string }> {
+  if (!isSupabaseConfigured) return { success: true };
+  try {
+    const { error } = await supabase.from(table).delete().eq('id', id);
+    if (error) {
+      const msg = `${error.code ? `[${error.code}] ` : ''}${error.message}`;
+      console.error(`Supabase delete from ${table} error:`, error);
+      return { success: false, error: msg };
+    }
+    return { success: true };
+  } catch (e: any) {
+    console.warn(`Supabase delete from ${table} error:`, e);
+    return { success: false, error: e?.message || `Failed deleting from ${table}` };
+  }
+}
 
 export const dbService = {
   // ===============================
   // AUTH & USER PROFILES
   // ===============================
+  async getProfiles(): Promise<User[] | null> {
+    if (!isSupabaseConfigured) return null;
+    try {
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('id, email, name, phone, role, avatar, created_at')
+        .order('created_at', { ascending: false });
+
+      if (error || !data) {
+        if (error) console.warn('Supabase getProfiles error:', error);
+        return null;
+      }
+
+      return data.map((item) => ({
+        id: item.id,
+        email: item.email,
+        name: item.name,
+        phone: item.phone || '',
+        role: item.role || 'patient',
+        avatar: item.avatar || undefined,
+        createdAt: item.created_at || new Date().toISOString()
+      }));
+    } catch (e) {
+      console.warn('Supabase getProfiles error:', e);
+      return null;
+    }
+  },
+
   async getProfile(userId: string): Promise<User | null> {
     if (!isSupabaseConfigured) return null;
     try {
@@ -188,20 +231,13 @@ export const dbService = {
     }
   },
 
-  async deleteAppointment(id: string): Promise<boolean> {
-    if (!isSupabaseConfigured) return false;
-    try {
-      const { error } = await supabase
-        .from('appointments')
-        .delete()
-        .eq('id', id);
+  async deleteAppointmentDetailed(id: string): Promise<{ success: boolean; error?: string }> {
+    return deleteRowById('appointments', id);
+  },
 
-      if (error) console.error('Supabase deleteAppointment error:', error);
-      return !error;
-    } catch (e) {
-      console.warn('Supabase deleteAppointment error:', e);
-      return false;
-    }
+  async deleteAppointment(id: string): Promise<boolean> {
+    const res = await this.deleteAppointmentDetailed(id);
+    return res.success;
   },
 
   // ===============================
@@ -271,6 +307,15 @@ export const dbService = {
       console.warn('Supabase updatePinStatus error:', e);
       return false;
     }
+  },
+
+  async deletePinDetailed(id: string): Promise<{ success: boolean; error?: string }> {
+    return deleteRowById('access_pins', id);
+  },
+
+  async deletePin(id: string): Promise<boolean> {
+    const res = await this.deletePinDetailed(id);
+    return res.success;
   },
 
   // ===============================
@@ -367,6 +412,8 @@ export const dbService = {
       if (updates.category !== undefined) payload.category = updates.category;
       if (updates.duration !== undefined) payload.duration = updates.duration;
       if (updates.isRestricted !== undefined) payload.is_restricted = updates.isRestricted;
+      if (updates.thumbnailUrl !== undefined) payload.thumbnail_url = updates.thumbnailUrl;
+      if (updates.videoUrl !== undefined) payload.video_url = updates.videoUrl;
 
       const { error } = await supabase
         .from('interventions')
@@ -380,19 +427,13 @@ export const dbService = {
     }
   },
 
-  async deleteIntervention(id: string): Promise<boolean> {
-    if (!isSupabaseConfigured) return false;
-    try {
-      const { error } = await supabase
-        .from('interventions')
-        .delete()
-        .eq('id', id);
+  async deleteInterventionDetailed(id: string): Promise<{ success: boolean; error?: string }> {
+    return deleteRowById('interventions', id);
+  },
 
-      return !error;
-    } catch (e) {
-      console.warn('Supabase deleteIntervention error:', e);
-      return false;
-    }
+  async deleteIntervention(id: string): Promise<boolean> {
+    const res = await this.deleteInterventionDetailed(id);
+    return res.success;
   },
 
   // ===============================
@@ -452,19 +493,13 @@ export const dbService = {
     }
   },
 
-  async deleteArticle(id: string): Promise<boolean> {
-    if (!isSupabaseConfigured) return false;
-    try {
-      const { error } = await supabase
-        .from('articles')
-        .delete()
-        .eq('id', id);
+  async deleteArticleDetailed(id: string): Promise<{ success: boolean; error?: string }> {
+    return deleteRowById('articles', id);
+  },
 
-      return !error;
-    } catch (e) {
-      console.warn('Supabase deleteArticle error:', e);
-      return false;
-    }
+  async deleteArticle(id: string): Promise<boolean> {
+    const res = await this.deleteArticleDetailed(id);
+    return res.success;
   },
 
   // ===============================
@@ -581,19 +616,29 @@ export const dbService = {
     }
   },
 
-  async deleteNotifications(ids: string[]): Promise<boolean> {
-    if (!isSupabaseConfigured || ids.length === 0) return false;
+  async deleteNotificationsDetailed(ids: string[]): Promise<{ success: boolean; error?: string }> {
+    if (!isSupabaseConfigured || ids.length === 0) return { success: true };
     try {
       const { error } = await supabase
         .from('notifications')
         .delete()
         .in('id', ids);
 
-      return !error;
-    } catch (e) {
+      if (error) {
+        const msg = `${error.code ? `[${error.code}] ` : ''}${error.message}`;
+        console.warn('Supabase deleteNotifications error:', error);
+        return { success: false, error: msg };
+      }
+      return { success: true };
+    } catch (e: any) {
       console.warn('Supabase deleteNotifications error:', e);
-      return false;
+      return { success: false, error: e?.message || 'Failed deleting notifications' };
     }
+  },
+
+  async deleteNotifications(ids: string[]): Promise<boolean> {
+    const res = await this.deleteNotificationsDetailed(ids);
+    return res.success;
   },
 
   // ===============================
@@ -683,15 +728,25 @@ export const dbService = {
     }
   },
 
-  async deleteMoment(id: string): Promise<boolean> {
-    if (!isSupabaseConfigured) return false;
-    try {
-      await supabase.from('moments').delete().eq('id', id);
-      const { error: artError } = await supabase.from('articles').delete().eq('id', id);
-      return !artError;
-    } catch (e) {
-      console.warn('Supabase deleteMoment error:', e);
-      return false;
+  async deleteMomentDetailed(id: string): Promise<{ success: boolean; error?: string }> {
+    if (!isSupabaseConfigured) return { success: true };
+    const [momRes, artRes] = await Promise.all([
+      deleteRowById('moments', id),
+      deleteRowById('articles', id)
+    ]);
+
+    const momMissing = Boolean(momRes.error && (momRes.error.includes('PGRST205') || momRes.error.includes('42P01')));
+    if (!momRes.success && !momMissing) {
+      return { success: false, error: momRes.error };
     }
+    if (!artRes.success) {
+      return { success: false, error: artRes.error };
+    }
+    return { success: true };
+  },
+
+  async deleteMoment(id: string): Promise<boolean> {
+    const res = await this.deleteMomentDetailed(id);
+    return res.success;
   }
 };
