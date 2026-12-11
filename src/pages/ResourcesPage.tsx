@@ -143,10 +143,10 @@ export const ResourcesPage: React.FC = () => {
           <div className="space-y-3 max-w-3xl">
             <div className="inline-flex items-center gap-2 px-3 py-1 bg-neutral-100 rounded-full text-xs font-semibold uppercase tracking-wider font-mono text-neutral-800">
               <BookOpen className="w-3.5 h-3.5 text-neutral-900" />
-              <span>Resources — the library</span>
+              <span>Resources</span>
             </div>
             <h1 className="font-garamond text-3xl sm:text-5xl font-bold text-neutral-950">
-              Resources — the library
+              Resources
             </h1>
             <p className="text-sm sm:text-base text-neutral-700 leading-relaxed font-sans">
               This is a general library of your videos and educational material. It contains two distinct types of clinical content designed for psychological healing, psychoeducation, and between-session practice.

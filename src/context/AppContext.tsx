@@ -768,84 +768,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     localStorage.setItem(SOUND_ALERTS_KEY, String(soundAlertsEnabled));
   }, [soundAlertsEnabled]);
 
-  const isPatientScopedNotif = useCallback(
-    (n: SystemNotification): boolean => {
-      // Strictly exclude Doctor-only alerts and leaked shared legacy guest rows
-      if (
-        n.title === 'New Patient Booking' ||
-        n.userId === '32d5ebbd-476a-4199-b9fe-4c2410ffa230' ||
-        n.userId === 'admin' ||
-        n.userId === 'doctor' ||
-        n.userId === 'guest'
-      ) {
-        return false;
-      }
+  const isVisibleNotification = useCallback((n: SystemNotification): boolean => {
+    // Patient / visitor side does NOT display notifications — only Doctor side receives notifications
+    if (!isAdminRef.current) return false;
+    if (dismissedNotifSetRef.current.has(n.id) || deletedNotifIdsRef.current.has(n.id)) return false;
 
-      const user = currentUserRef.current;
-      const targetLower = (n.userId || '').toLowerCase().trim();
-      const devId = getClientDeviceId();
-
-      // Clinic-wide broadcasts go to patients/visitors (but never PIN codes)
-      if (n.userId === 'all') {
-        return n.type !== 'pin';
-      }
-
-      if (user) {
-        // Logged-in patient strictly sees ONLY notifications belonging to their exact account or bookings
-        const userEmail = (user.email || '').toLowerCase().trim();
-        const userPhoneTail = (user.phone || '').replace(/\D/g, '').slice(-10);
-
-        if (user.id && n.userId === user.id) return true;
-        if (userEmail && targetLower === userEmail) return true;
-
-        const matchedApt = appointmentsRef.current.some((apt) => {
-          const sameUserApt =
-            (user.id && apt.patientId === user.id) ||
-            (userEmail &&
-              apt.patientEmail &&
-              apt.patientEmail.toLowerCase().trim() === userEmail &&
-              apt.patientEmail.toLowerCase().trim() !== 'patient@realitymindclinic.com' &&
-              apt.patientEmail.toLowerCase().trim() !== 'patient@realitymind.com') ||
-            (userPhoneTail.length >= 10 && apt.patientPhone?.replace(/\D/g, '').slice(-10) === userPhoneTail);
-          if (!sameUserApt) return false;
-          return (
-            n.userId === apt.patientId ||
-            n.userId === apt.id ||
-            (apt.patientEmail && targetLower === apt.patientEmail.toLowerCase().trim()) ||
-            n.message.includes(`[${apt.id}]`)
-          );
-        });
-        return matchedApt;
-      }
-
-      // Unauthenticated visitor sees ONLY notifications targeted to this specific browser device or its guest bookings
-      if (n.userId === devId) return true;
-      if (localBookingIdsRef.current.includes(n.userId) || localBookingIdsRef.current.includes(n.id)) {
-        return true;
-      }
-      return false;
-    },
-    []
-  );
-
-  const isVisibleNotification = useCallback(
-    (n: SystemNotification): boolean => {
-      if (dismissedNotifSetRef.current.has(n.id) || deletedNotifIdsRef.current.has(n.id)) return false;
-      if (isAdminRef.current) {
-        // Doctor ONLY sees Doctor-addressed alerts (never another patient's personal notifications or patient broadcasts)
-        const docId = currentUserRef.current?.id;
-        return (
-          n.title === 'New Patient Booking' ||
-          n.userId === '32d5ebbd-476a-4199-b9fe-4c2410ffa230' ||
-          n.userId === 'admin' ||
-          n.userId === 'doctor' ||
-          (Boolean(docId) && n.userId === docId)
-        );
-      }
-      return isPatientScopedNotif(n);
-    },
-    [isPatientScopedNotif]
-  );
+    const docId = currentUserRef.current?.id;
+    return (
+      n.title === 'New Patient Booking' ||
+      n.userId === '32d5ebbd-476a-4199-b9fe-4c2410ffa230' ||
+      n.userId === 'admin' ||
+      n.userId === 'doctor' ||
+      (Boolean(docId) && n.userId === docId)
+    );
+  }, []);
 
   const syncAppointmentsFromCloud = useCallback(async () => {
     if (!isSupabaseConfigured || isSyncingAptsRef.current) return;
@@ -1020,13 +956,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return isVisibleNotification(n);
         });
 
-        if (freshForViewer && (!isAdminRef.current || freshForViewer.title !== 'New Patient Booking')) {
+        if (isAdminRef.current && freshForViewer && freshForViewer.title !== 'New Patient Booking') {
           showLiveToast({
             id: freshForViewer.id,
             title: freshForViewer.title,
             message: freshForViewer.message,
             kind: 'notification',
-            link: isAdminRef.current ? '/admin?tab=broadcast' : '/patient-portal?tab=notifications'
+            link: '/admin?tab=broadcast'
           });
           if (soundAlertsRef.current) playNotificationChime();
           triggerBrowserNotification(freshForViewer.title, freshForViewer.message);
@@ -1528,6 +1464,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
 
           if (
+            isAdminRef.current &&
             isVisibleNotification(incomingNotif) &&
             !seenNotifIdsRef.current.has(incomingNotif.id)
           ) {
@@ -1537,11 +1474,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               title: incomingNotif.title,
               message: incomingNotif.message,
               kind: 'notification',
-              link: isAdminRef.current
-                ? incomingNotif.type === 'appointment'
+              link:
+                incomingNotif.type === 'appointment'
                   ? '/admin?tab=appointments'
                   : '/admin?tab=broadcast'
-                : '/patient-portal?tab=notifications'
             });
             if (soundAlertsRef.current) playNotificationChime();
             triggerBrowserNotification(incomingNotif.title, incomingNotif.message);
@@ -1940,20 +1876,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveUnlockedPin(pin);
     setUnlockedPinCodes(nextCodes);
 
-    const targetNotifUser = currentUser?.id || currentUser?.email || getClientDeviceId();
-
-    // Add private unlock alert strictly for the patient who entered this PIN
-    const newNotif: SystemNotification = {
-      id: `notif-pinunlock-${Date.now()}`,
-      userId: targetNotifUser,
-      title: 'Intervention Library Unlocked',
-      message: `Access granted for ${pin.assignedVideoIds.length} private clinical videos under PIN ${pin.code}.`,
-      date: 'Just now',
-      read: false,
-      type: 'pin'
-    };
-    persistNotification(newNotif);
-
     return {
       success: true,
       message: `PIN accepted! ${pin.assignedVideoIds.length} prescribed intervention session(s) unlocked.`,
@@ -2020,20 +1942,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const nextPins = [newPin, ...pinsRef.current.filter((p) => p.id !== newPin.id)];
     pinsRef.current = nextPins;
     setPins(nextPins);
-
-    // STRICT PRIVACY: Only send a confidential private notification to that 1 target patient
-    if (cleanTargetId && cleanTargetId !== 'all' && !cleanTargetId.startsWith('pat-')) {
-      const pinNotif: SystemNotification = {
-        id: `notif-pin-${Date.now()}`,
-        userId: cleanTargetId,
-        title: 'Private Single-Video PIN Issued',
-        message: `Your confidential access PIN ${newPin.code} has been issued exclusively for "${assignedVideoTitle}". Keep this code private.`,
-        date: 'Just now',
-        read: false,
-        type: 'pin'
-      };
-      persistNotification(pinNotif);
-    }
 
     let cloudSynced = false;
     let syncError: string | undefined;
@@ -2129,22 +2037,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setLocalBookingIds((prev) => Array.from(new Set([newApt.id, ...prev].filter(Boolean))));
     }
 
-    // Send private notification strictly to that patient (never generic 'guest') & to Doctor
-    const patientNotifTarget =
-      newApt.patientId && newApt.patientId !== 'guest'
-        ? newApt.patientId
-        : newApt.id;
-
-    const notif: SystemNotification = {
-      id: `notif-pat-${Date.now()}`,
-      userId: patientNotifTarget,
-      title: 'Appointment Confirmed',
-      message: `Your ${newApt.service} (${newApt.type === 'offline' ? 'In-Clinic at Tak Mohalla Road' : 'Online Call'}) on ${newApt.date} at ${newApt.timeSlot} is confirmed with Yehya Hassan [${newApt.id}].`,
-      date: 'Just now',
-      read: false,
-      type: 'appointment'
-    };
-
+    // Notify Doctor / Admin side of new patient booking
     const adminNotif: SystemNotification = {
       id: `notif-doc-${Date.now()}`,
       userId: '32d5ebbd-476a-4199-b9fe-4c2410ffa230',
@@ -2155,20 +2048,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       type: 'appointment'
     };
 
-    seenNotifIdsRef.current.add(notif.id);
     seenNotifIdsRef.current.add(adminNotif.id);
-    addPendingNotifId(notif.id);
     addPendingNotifId(adminNotif.id);
-    setRawNotifications((prev) => [adminNotif, notif, ...prev]);
+    setRawNotifications((prev) => [adminNotif, ...prev]);
 
     // Persist synchronously to Supabase DB and broadcast live to Doctor/Admin immediately
     let cloudSynced = false;
     let syncError: string | undefined;
 
     if (isSupabaseConfigured) {
-      const [aptResult, patNotifRes, docNotifRes] = await Promise.all([
+      const [aptResult, docNotifRes] = await Promise.all([
         dbService.createAppointmentDetailed(newApt),
-        dbService.createNotificationDetailed(notif),
         dbService.createNotificationDetailed(adminNotif)
       ]);
 
@@ -2183,7 +2073,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setAppointmentSyncError(aptResult.error);
       }
 
-      if (patNotifRes.success) removePendingNotifId(notif.id);
       if (docNotifRes.success) removePendingNotifId(adminNotif.id);
       if (!docNotifRes.success && docNotifRes.error) {
         setNotificationSyncError(docNotifRes.error);
@@ -2191,7 +2080,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       broadcastLiveEvent('appointment_created', { appointment: newApt });
       broadcastLiveEvent('notification_created', { notification: adminNotif });
-      broadcastLiveEvent('notification_created', { notification: notif });
     }
 
     return {
@@ -2202,8 +2090,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateAppointmentStatus = (id: string, status: Appointment['status']) => {
-    const targetApt = appointmentsRef.current.find((a) => a.id === id);
-
     setAppointments((prev) =>
       prev.map((apt) => (apt.id === id ? { ...apt, status } : apt))
     );
@@ -2211,33 +2097,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (isSupabaseConfigured) {
       dbService.updateAppointmentStatus(id, status).catch(console.warn);
       broadcastLiveEvent('appointment_updated', { id, status });
-    }
-
-    // Notify patient when Doctor confirms, completes, or cancels an appointment
-    if (targetApt) {
-      const statusLabel =
-        status === 'confirmed'
-          ? 'Confirmed'
-          : status === 'completed'
-          ? 'Completed'
-          : status === 'cancelled'
-          ? 'Cancelled / Needs Reschedule'
-          : 'Updated';
-
-      const statusNotif: SystemNotification = {
-        id: `notif-status-${Date.now()}`,
-        userId:
-          targetApt.patientId && targetApt.patientId !== 'guest'
-            ? targetApt.patientId
-            : targetApt.patientEmail || targetApt.id,
-        title: `Appointment ${statusLabel}`,
-        message: `Yehya Hassan marked your ${targetApt.service} consultation on ${targetApt.date} (${targetApt.timeSlot}) [${targetApt.id}] as ${status.toUpperCase()}.`,
-        date: 'Just now',
-        read: false,
-        type: 'appointment'
-      };
-
-      persistNotification(statusNotif);
     }
   };
 

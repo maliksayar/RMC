@@ -6,14 +6,12 @@ import {
   Mail,
   User as UserIcon,
   Phone,
-  ShieldCheck,
   CheckCircle2,
   AlertCircle,
   Database,
   LogIn,
   UserPlus,
   ArrowRight,
-  Stethoscope,
   HeartHandshake
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -239,17 +237,6 @@ export const AuthModal: React.FC = () => {
       setErrorMsg(err?.message || 'Authentication error occurred.');
     } finally {
       setLoading(false);
-    }
-  };
-
-  const handleQuickLogin = (target: 'doctor') => {
-    if (target === 'doctor') {
-      loginAs(DEMO_USERS[0]);
-      setSuccessMsg('Logged in as Yehya Hassan (Doctor Admin)! Opening Admin Dashboard...');
-      setTimeout(() => {
-        setAuthModalOpen(false);
-        navigate('/admin', { replace: true });
-      }, 400);
     }
   };
 
@@ -542,7 +529,7 @@ export const AuthModal: React.FC = () => {
                       minLength={6}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="At least 6 characters (e.g. Reality@123)"
+                      placeholder="At least 6 characters"
                       className="w-full pl-9 pr-3 py-2 border border-neutral-300 rounded-lg text-xs focus:outline-hidden focus:border-black"
                     />
                   </div>
@@ -560,24 +547,6 @@ export const AuthModal: React.FC = () => {
                     : 'Create Patient Account'}
                 </button>
               </form>
-
-              {/* Instant 1-Click Access for Doctor */}
-              {authModalMode === 'signin' && (
-                <div className="pt-3 border-t border-neutral-200 space-y-2">
-                  <span className="block text-[10px] font-mono text-neutral-400 uppercase tracking-wider text-center">
-                    Doctor Admin Quick Access
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => handleQuickLogin('doctor')}
-                    className="w-full p-2.5 border border-neutral-300 hover:border-black rounded-lg text-[11px] font-bold text-neutral-900 bg-neutral-50 flex items-center justify-center gap-1.5 transition-colors group"
-                    title="Log in directly as Yehya Hassan and open /admin"
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5 text-neutral-900 group-hover:scale-110 transition-transform" />
-                    <span>Doctor Admin (Yehya Hassan)</span>
-                  </button>
-                </div>
-              )}
             </>
           )}
         </div>

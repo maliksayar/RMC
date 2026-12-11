@@ -28,7 +28,6 @@ import {
   Brain,
   Search,
   ExternalLink,
-  Bell,
   RefreshCw
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -54,7 +53,6 @@ type PatientPortalTab =
   | 'prescriptions'
   | 'tools'
   | 'appointments'
-  | 'notifications'
   | 'cbt-log'
   | 'articles'
   | 'profile'
@@ -64,7 +62,6 @@ const VALID_PATIENT_TABS = new Set<PatientPortalTab>([
   'prescriptions',
   'tools',
   'appointments',
-  'notifications',
   'cbt-log',
   'articles',
   'profile',
@@ -75,18 +72,11 @@ export const PatientPortal: React.FC = () => {
   const {
     currentUser,
     activeUnlockedPin,
-    unlockedVideoIds,
     interventions,
     appointments,
     localBookingIds,
     articles,
-    notifications,
-    isVisibleNotification,
-    markNotificationAsRead,
-    markAllNotificationsAsRead,
-    clearNotifications,
     refreshAppointments,
-    refreshNotifications,
     setActiveVideo,
     setActiveArticle,
     setPinModalOpen,
@@ -120,13 +110,12 @@ export const PatientPortal: React.FC = () => {
 
   useEffect(() => {
     refreshAppointments();
-    refreshNotifications();
   }, [activeTab]);
 
   const handleRefreshPortal = async () => {
     setIsSyncingPortal(true);
     try {
-      await Promise.all([refreshAppointments(), refreshNotifications()]);
+      await refreshAppointments();
     } finally {
       setIsSyncingPortal(false);
     }
@@ -312,10 +301,6 @@ export const PatientPortal: React.FC = () => {
     return false;
   });
 
-  const patientNotifications = notifications.filter(isVisibleNotification);
-
-  const unreadNotifCount = patientNotifications.filter((n) => !n.read).length;
-
   const unlockedVideos = interventions.filter((v) => canAccessVideo(v));
 
   const filteredPrescribedVideos = interventions.filter((v) => {
@@ -430,39 +415,6 @@ export const PatientPortal: React.FC = () => {
         </div>
       </div>
 
-      {/* Unread Clinical Alerts Strip */}
-      {unreadNotifCount > 0 && activeTab !== 'notifications' && (
-        <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 sm:p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-          <div className="flex items-start sm:items-center gap-2.5 min-w-0">
-            <Bell className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5 sm:mt-0" />
-            <div className="min-w-0">
-              <p className="text-xs font-bold text-emerald-950">
-                You have {unreadNotifCount} unread clinical notification{unreadNotifCount > 1 ? 's' : ''}
-              </p>
-              <p className="text-[11px] text-emerald-800 truncate">
-                {patientNotifications.find((n) => !n.read)?.message}
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
-            <button
-              type="button"
-              onClick={() => setActiveTab('notifications')}
-              className="flex-1 sm:flex-initial px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold rounded-lg transition-colors"
-            >
-              View Updates
-            </button>
-            <button
-              type="button"
-              onClick={() => markAllNotificationsAsRead(patientNotifications.map((n) => n.id))}
-              className="px-3 py-1.5 border border-emerald-300 text-emerald-900 hover:bg-emerald-100 text-[11px] font-semibold rounded-lg transition-colors"
-            >
-              Mark Read
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* 2. Patient Navigation Tabs */}
       <div className="flex border-b border-neutral-200 overflow-x-auto gap-2 no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0">
         <button
@@ -489,24 +441,6 @@ export const PatientPortal: React.FC = () => {
         >
           <Calendar className="w-3.5 h-3.5" />
           <span>My Consultations ({myAppointments.length})</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('notifications')}
-          className={`pb-3 pt-1 px-4 text-xs font-bold uppercase tracking-wider flex items-center gap-2 border-b-2 whitespace-nowrap shrink-0 transition-all ${
-            activeTab === 'notifications'
-              ? 'border-neutral-950 text-neutral-950'
-              : 'border-transparent text-neutral-500 hover:text-neutral-900'
-          }`}
-        >
-          <Bell className="w-3.5 h-3.5" />
-          <span>Notifications</span>
-          {unreadNotifCount > 0 && (
-            <span className="text-[10px] font-mono bg-emerald-700 text-white px-1.5 py-0.2 rounded-full">
-              {unreadNotifCount}
-            </span>
-          )}
         </button>
 
         <button
@@ -1285,130 +1219,6 @@ export const PatientPortal: React.FC = () => {
                 <li>Bring any prior medical notes or prescriptions if this is your first evaluation.</li>
                 <li>Ensure you have completed your CBT thought records for discussion.</li>
               </ul>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB: CLINICAL NOTIFICATIONS & REAL-TIME UPDATES */}
-      {activeTab === 'notifications' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-          <div className="lg:col-span-8 bg-white border border-neutral-200 rounded-2xl p-4 sm:p-6 shadow-xs space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-neutral-100 pb-4">
-              <div>
-                <h3 className="font-serif text-2xl font-bold text-neutral-950 flex items-center gap-2">
-                  <Bell className="w-5 h-5 text-neutral-800" />
-                  <span>Clinical Notifications & Updates ({patientNotifications.length})</span>
-                </h3>
-                <p className="text-xs text-neutral-500 mt-0.5">
-                  Real-time appointment confirmations, status changes, PIN updates, and clinic broadcasts from Yehya Hassan.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={handleRefreshPortal}
-                  disabled={isSyncingPortal}
-                  className="px-3 py-1.5 border border-neutral-300 text-neutral-800 rounded-lg text-xs font-semibold hover:border-black flex items-center gap-1.5"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingPortal ? 'animate-spin' : ''}`} />
-                  <span>Sync</span>
-                </button>
-                {unreadNotifCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => markAllNotificationsAsRead(patientNotifications.map((n) => n.id))}
-                    className="px-3 py-1.5 bg-neutral-950 text-white rounded-lg text-xs font-semibold hover:bg-neutral-800"
-                  >
-                    Mark All Read
-                  </button>
-                )}
-                {patientNotifications.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => clearNotifications(patientNotifications.map((n) => n.id))}
-                    className="px-3 py-1.5 border border-neutral-200 text-neutral-600 hover:text-red-600 rounded-lg text-xs font-semibold"
-                  >
-                    Clear All
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {patientNotifications.length === 0 ? (
-              <div className="p-8 sm:p-10 text-center space-y-2 text-neutral-500 text-xs">
-                <Bell className="w-8 h-8 mx-auto text-neutral-300" />
-                <p>No clinical notifications right now. Updates about your appointments and Doctor notices will appear here live.</p>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {patientNotifications.map((n) => (
-                  <div
-                    key={n.id}
-                    onClick={() => !n.read && markNotificationAsRead(n.id)}
-                    className={`p-4 rounded-xl border transition-all cursor-pointer space-y-1.5 ${
-                      n.read
-                        ? 'bg-neutral-50/70 border-neutral-200 text-neutral-600'
-                        : 'bg-emerald-50/60 border-emerald-200 text-neutral-950 shadow-2xs'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <div className="flex items-center gap-2 min-w-0">
-                        {!n.read && <span className="w-2 h-2 rounded-full bg-emerald-600 shrink-0" />}
-                        <span className="font-bold text-neutral-950 truncate">{n.title}</span>
-                      </div>
-                      <span className="text-[10px] font-mono text-neutral-500 shrink-0">{n.date}</span>
-                    </div>
-                    <p className="text-xs leading-relaxed">{n.message}</p>
-                    <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[10px] font-mono uppercase text-neutral-400">
-                        {n.type} · {n.read ? 'Read' : 'Unread (tap to mark read)'}
-                      </span>
-                      <a
-                        href={buildPatientGeneralWhatsAppUrl({
-                          patientName: currentUser?.name,
-                          patientPhone: currentUser?.phone,
-                          topic: n.title,
-                          message: `Regarding notification: "${n.message}"`
-                        })}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={(e) => e.stopPropagation()}
-                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:text-emerald-900"
-                      >
-                        <MessageCircle className="w-3.5 h-3.5" />
-                        <span>Reply to Doctor on WhatsApp</span>
-                      </a>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="lg:col-span-4 space-y-4">
-            <div className="bg-neutral-950 text-white rounded-2xl p-6 space-y-3 shadow-md">
-              <span className="text-[10px] font-mono uppercase tracking-wider text-emerald-400 font-bold">
-                Instant WhatsApp Desk
-              </span>
-              <h4 className="font-serif text-lg font-bold">Need Immediate Clinic Response?</h4>
-              <p className="text-xs text-neutral-300 leading-relaxed">
-                Notify Yehya Hassan directly on WhatsApp regarding your booking status, session timing, or PIN unlock support.
-              </p>
-              <a
-                href={buildPatientGeneralWhatsAppUrl({
-                  patientName: currentUser?.name,
-                  patientPhone: currentUser?.phone,
-                  topic: 'Patient Portal Update / Inquiry',
-                  message: 'Hello Yehya Hassan, I am reaching out from my Reality Mind Clinic Patient Portal.'
-                })}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-2 transition-colors"
-              >
-                <MessageCircle className="w-4 h-4" />
-                <span>Notify Doctor on WhatsApp</span>
-              </a>
             </div>
           </div>
         </div>

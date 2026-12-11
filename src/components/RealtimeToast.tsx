@@ -8,14 +8,12 @@ export const RealtimeToast: React.FC = () => {
   const { liveToast, dismissLiveToast, isAdmin, markNotificationAsRead } = useApp();
   const navigate = useNavigate();
 
-  if (!liveToast) return null;
+  if (!liveToast || !isAdmin) return null;
 
   const isAppointment = liveToast.kind === 'appointment';
 
   const handleOpenLink = () => {
-    const target =
-      liveToast.link ||
-      (isAdmin ? '/admin?tab=appointments' : '/patient-portal?tab=notifications');
+    const target = liveToast.link || '/admin?tab=appointments';
     if (!isAppointment && liveToast.id) {
       markNotificationAsRead(liveToast.id);
     }

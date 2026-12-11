@@ -113,7 +113,7 @@ export const HomePage: React.FC = () => {
 
             {/* Subtitle */}
             <h1 className="font-garamond text-2xl sm:text-4xl lg:text-5xl font-bold text-neutral-950 mt-6 max-w-3xl leading-tight">
-              Psychotherapy & Clinical Hypnotherapy — In-Clinic & Online
+              Psychotherapy & Clinical Hypnotherapy | In-Clinic & Online
             </h1>
 
             <p className="text-neutral-600 text-xs sm:text-base max-w-2xl mt-4 leading-relaxed font-sans">

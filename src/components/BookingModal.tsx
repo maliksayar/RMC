@@ -346,7 +346,7 @@ export const BookingModal: React.FC = () => {
                     className="mt-0.5 accent-emerald-700 shrink-0"
                   />
                   <span>
-                    <strong className="font-semibold">Also notify Doctor Yehya Hassan on WhatsApp</strong>{' '}
+                    <strong className="font-semibold">Also notify Yehya Hassan on WhatsApp</strong>{' '}
                     <span className="text-emerald-800/80 block text-[11px]">
                       Opens pre-filled booking confirmation on WhatsApp (+91 6005754205) right after saving.
                     </span>

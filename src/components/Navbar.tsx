@@ -31,7 +31,6 @@ export const Navbar: React.FC = () => {
     clearNotifications,
     refreshNotifications,
     setBookingModalOpen,
-    setPinModalOpen,
     openAuthModal,
     logout
   } = useApp();
@@ -58,29 +57,10 @@ export const Navbar: React.FC = () => {
 
   const handleNotificationClick = (n: (typeof visibleNotifications)[number]) => {
     markNotificationAsRead(n.id);
-    if (isAdmin) {
-      setNotifDropdownOpen(false);
-      setMobileMenuOpen(false);
-      navigate(n.type === 'appointment' ? '/admin?tab=appointments' : '/admin?tab=broadcast');
-    } else if (currentUser) {
-      setNotifDropdownOpen(false);
-      setMobileMenuOpen(false);
-      const targetTab =
-        n.type === 'appointment'
-          ? 'appointments'
-          : n.type === 'pin'
-          ? 'prescriptions'
-          : 'notifications';
-      navigate(`/patient-portal?tab=${targetTab}`);
-    } else if (n.type === 'pin') {
-      setNotifDropdownOpen(false);
-      setMobileMenuOpen(false);
-      setPinModalOpen(true);
-    } else if (n.type === 'appointment') {
-      setNotifDropdownOpen(false);
-      setMobileMenuOpen(false);
-      openAuthModal('signin');
-    }
+    if (!isAdmin) return;
+    setNotifDropdownOpen(false);
+    setMobileMenuOpen(false);
+    navigate(n.type === 'appointment' ? '/admin?tab=appointments' : '/admin?tab=broadcast');
   };
 
   const renderNotificationsContent = (isMobilePopup: boolean) => (
@@ -152,18 +132,18 @@ export const Navbar: React.FC = () => {
         )}
       </div>
 
-      {currentUser && (
+      {isAdmin && currentUser && (
         <div className="pt-2 mt-2 border-t border-neutral-100 text-center">
           <button
             type="button"
             onClick={() => {
               setNotifDropdownOpen(false);
               setMobileMenuOpen(false);
-              navigate(isAdmin ? '/admin?tab=broadcast' : '/patient-portal?tab=notifications');
+              navigate('/admin?tab=broadcast');
             }}
             className="text-[11px] font-semibold text-neutral-700 hover:text-black underline"
           >
-            {isAdmin ? 'Open Notification Center' : 'Open Patient Notifications Tab'}
+            Open Notification Center
           </button>
         </div>
       )}
@@ -294,36 +274,38 @@ export const Navbar: React.FC = () => {
                 <span>Book Consultation</span>
               </button>
 
-              {/* Notification Bell */}
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={toggleNotifDropdown}
-                  className="h-10 w-10 border border-neutral-200 rounded-md flex items-center justify-center text-neutral-700 hover:bg-neutral-100 transition-colors relative"
-                  aria-label="Clinical notifications"
-                >
-                  <Bell className="w-4 h-4" />
-                  {unreadCount > 0 && (
-                    <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 bg-emerald-700 text-white text-[9px] font-bold rounded-full flex items-center justify-center">
-                      {unreadCount}
-                    </span>
-                  )}
-                </button>
+              {/* Notification Bell (Doctor Only) */}
+              {isAdmin && (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={toggleNotifDropdown}
+                    className="h-10 w-10 border border-neutral-200 rounded-md flex items-center justify-center text-neutral-700 hover:bg-neutral-100 transition-colors relative"
+                    aria-label="Clinical notifications"
+                  >
+                    <Bell className="w-4 h-4" />
+                    {unreadCount > 0 && (
+                      <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 bg-emerald-700 text-white text-[9px] font-bold rounded-full flex items-center justify-center">
+                        {unreadCount}
+                      </span>
+                    )}
+                  </button>
 
-                {/* Notifications Popup */}
-                {notifDropdownOpen && (
-                  <>
-                    <div
-                      className="fixed inset-0 z-40"
-                      onClick={() => setNotifDropdownOpen(false)}
-                      aria-hidden="true"
-                    />
-                    <div className="absolute right-0 mt-2 w-80 bg-white border border-neutral-200 shadow-xl rounded-md p-3 z-50 animate-in fade-in zoom-in-95">
-                      {renderNotificationsContent(false)}
-                    </div>
-                  </>
-                )}
-              </div>
+                  {/* Notifications Popup */}
+                  {notifDropdownOpen && (
+                    <>
+                      <div
+                        className="fixed inset-0 z-40"
+                        onClick={() => setNotifDropdownOpen(false)}
+                        aria-hidden="true"
+                      />
+                      <div className="absolute right-0 mt-2 w-80 bg-white border border-neutral-200 shadow-xl rounded-md p-3 z-50 animate-in fade-in zoom-in-95">
+                        {renderNotificationsContent(false)}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
 
               {/* ======================================================== */}
               {/* AUTHENTICATION: LOGIN & REGISTER (OR LOGGED-IN PROFILE) */}
@@ -468,35 +450,37 @@ export const Navbar: React.FC = () => {
                 </button>
               )}
 
-              {/* Mobile Notification Bell */}
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={toggleNotifDropdown}
-                  className="h-9 w-9 border border-neutral-200 rounded flex items-center justify-center text-neutral-700 hover:bg-neutral-100 transition-colors relative"
-                  aria-label="Clinical notifications"
-                >
-                  <Bell className="w-4 h-4" />
-                  {unreadCount > 0 && (
-                    <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 bg-emerald-700 text-white text-[9px] font-bold rounded-full flex items-center justify-center">
-                      {unreadCount}
-                    </span>
-                  )}
-                </button>
+              {/* Mobile Notification Bell (Doctor Only) */}
+              {isAdmin && (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={toggleNotifDropdown}
+                    className="h-9 w-9 border border-neutral-200 rounded flex items-center justify-center text-neutral-700 hover:bg-neutral-100 transition-colors relative"
+                    aria-label="Clinical notifications"
+                  >
+                    <Bell className="w-4 h-4" />
+                    {unreadCount > 0 && (
+                      <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 bg-emerald-700 text-white text-[9px] font-bold rounded-full flex items-center justify-center">
+                        {unreadCount}
+                      </span>
+                    )}
+                  </button>
 
-                {notifDropdownOpen && (
-                  <>
-                    <div
-                      className="fixed inset-0 z-40"
-                      onClick={() => setNotifDropdownOpen(false)}
-                      aria-hidden="true"
-                    />
-                    <div className="fixed right-3 left-3 top-[6.25rem] sm:left-auto sm:right-4 sm:w-80 bg-white border border-neutral-200 shadow-xl rounded-lg p-3 z-50 animate-in fade-in zoom-in-95">
-                      {renderNotificationsContent(true)}
-                    </div>
-                  </>
-                )}
-              </div>
+                  {notifDropdownOpen && (
+                    <>
+                      <div
+                        className="fixed inset-0 z-40"
+                        onClick={() => setNotifDropdownOpen(false)}
+                        aria-hidden="true"
+                      />
+                      <div className="fixed right-3 left-3 top-[6.25rem] sm:left-auto sm:right-4 sm:w-80 bg-white border border-neutral-200 shadow-xl rounded-lg p-3 z-50 animate-in fade-in zoom-in-95">
+                        {renderNotificationsContent(true)}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
 
               <button
                 type="button"
