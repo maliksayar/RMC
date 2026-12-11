@@ -27,12 +27,14 @@ import { parseVideoSource, isValidVideoUrl, DEFAULT_VIDEO_THUMBNAIL } from '../l
 export const PsychologistDashboard: React.FC = () => {
   const {
     role,
+    registeredUsers,
     appointments,
     updateAppointmentStatus,
     pins,
     generatePin,
     revokePin,
     interventions,
+    isVideoRestricted,
     addIntervention,
     deleteIntervention,
     articles,
@@ -45,13 +47,35 @@ export const PsychologistDashboard: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<'appointments' | 'pins' | 'videos' | 'articles'>('pins');
 
-  // PIN Generation state
+  // PIN Generation state (Strict Single-PIN · Single-Video · Single-Patient)
+  const [pinTargetPatientId, setPinTargetPatientId] = useState('');
   const [newPatientName, setNewPatientName] = useState('');
-  const [selectedVideos, setSelectedVideos] = useState<string[]>([]);
+  const [selectedVideoId, setSelectedVideoId] = useState<string>('');
   const [expiryDays, setExpiryDays] = useState(30);
   const [pinNotes, setPinNotes] = useState('');
-  const [generatedPinNotice, setGeneratedPinNotice] = useState<AccessPin | null>(null);
+  const [generatedPinNotice, setGeneratedPinNotice] = useState<(AccessPin & { videoTitle?: string }) | null>(null);
   const [copiedPin, setCopiedPin] = useState(false);
+
+  const patientOptions = Array.from(
+    new Map(
+      [
+        ...registeredUsers
+          .filter((u) => u.role !== 'admin' && u.role !== 'psychologist' && (u.id || u.email))
+          .map((u) => ({
+            id: u.id || u.email,
+            name: u.name,
+            subtitle: u.phone || u.email || 'Registered Account'
+          })),
+        ...appointments
+          .filter((a) => a.patientName)
+          .map((a) => ({
+            id: a.patientId && a.patientId !== 'guest' ? a.patientId : (a.patientEmail || a.id),
+            name: a.patientName,
+            subtitle: a.patientPhone || a.patientEmail || a.date
+          }))
+      ].map((p) => [p.id, p])
+    ).values()
+  );
 
   // New Video State
   const [showAddVideoModal, setShowAddVideoModal] = useState(false);
@@ -73,20 +97,29 @@ export const PsychologistDashboard: React.FC = () => {
   const [newArticleSummary, setNewArticleSummary] = useState('');
   const [newArticleBody, setNewArticleBody] = useState('');
 
-  const handleCreatePin = (e: React.FormEvent) => {
+  const handleCreatePin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newPatientName.trim()) {
-      alert('Please enter patient name.');
+      alert('Please enter individual patient name.');
       return;
     }
-    if (selectedVideos.length === 0) {
-      alert('Please assign at least one intervention session.');
+    if (!selectedVideoId) {
+      alert('Please select 1 individual video for this PIN.');
       return;
     }
 
-    const created = generatePin(newPatientName, selectedVideos, expiryDays, pinNotes);
-    setGeneratedPinNotice(created);
+    const chosenVideo = interventions.find((v) => v.id === selectedVideoId);
+    const created = await generatePin(
+      newPatientName.trim(),
+      [selectedVideoId],
+      expiryDays,
+      pinNotes,
+      pinTargetPatientId || undefined
+    );
+    setGeneratedPinNotice({ ...created, videoTitle: chosenVideo?.title });
+    setPinTargetPatientId('');
     setNewPatientName('');
+    setSelectedVideoId('');
     setPinNotes('');
   };
 
@@ -94,14 +127,6 @@ export const PsychologistDashboard: React.FC = () => {
     navigator.clipboard.writeText(code);
     setCopiedPin(true);
     setTimeout(() => setCopiedPin(false), 2000);
-  };
-
-  const toggleVideoSelection = (id: string) => {
-    if (selectedVideos.includes(id)) {
-      setSelectedVideos(selectedVideos.filter((v) => v !== id));
-    } else {
-      setSelectedVideos([...selectedVideos, id]);
-    }
   };
 
   const resetVideoForm = () => {
@@ -133,6 +158,8 @@ export const PsychologistDashboard: React.FC = () => {
 
     addIntervention({
       title: newVideoTitle.trim(),
+      resourceKind: 'intervention',
+      isRestricted: true,
       typicallyAssignedFor: newVideoAssignedFor || 'Clinical follow-up',
       treatmentArea: 'Anxiety',
       category: newVideoCategory,
@@ -297,7 +324,7 @@ export const PsychologistDashboard: React.FC = () => {
 
                 <div className="text-xs text-neutral-600 flex-1">
                   <p>
-                    Unlocked: <strong>{generatedPinNotice.assignedVideoIds.length} clinical sessions</strong>
+                    Unlocked Video: <strong>{generatedPinNotice.videoTitle || '1 Prescribed Clinical Video'}</strong>
                   </p>
                   <p className="text-[11px] text-neutral-500">
                     Expires on {new Date(generatedPinNotice.expiresAt).toLocaleDateString()}
@@ -324,17 +351,42 @@ export const PsychologistDashboard: React.FC = () => {
                   Clinical Prescription
                 </span>
                 <h3 className="font-garamond text-2xl font-bold text-neutral-950">
-                  Generate Patient Access PIN
+                  Issue Single-Video Patient PIN
                 </h3>
                 <p className="text-xs text-neutral-600">
-                  Select which intervention videos to authorize for the patient following consultation.
+                  Single PIN · Single Video · Single Patient. Authorize 1 video strictly for 1 individual patient.
                 </p>
               </div>
 
               <form onSubmit={handleCreatePin} className="space-y-4">
+                {patientOptions.length > 0 && (
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-neutral-700 mb-1">
+                      1. Select Individual Patient *
+                    </label>
+                    <select
+                      value={pinTargetPatientId}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPinTargetPatientId(val);
+                        const matched = patientOptions.find((p) => p.id === val);
+                        if (matched) setNewPatientName(matched.name);
+                      }}
+                      className="w-full text-xs p-2.5 border border-neutral-300 rounded focus:border-black focus:outline-hidden bg-white"
+                    >
+                      <option value="">Walk-in / Enter individual patient below</option>
+                      {patientOptions.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} ({p.subtitle})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
                 <div>
                   <label className="block text-[11px] font-bold uppercase tracking-wider text-neutral-700 mb-1">
-                    Patient Name / Identifier *
+                    Patient Name *
                   </label>
                   <input
                     type="text"
@@ -378,21 +430,11 @@ export const PsychologistDashboard: React.FC = () => {
                 <div>
                   <div className="flex items-center justify-between mb-2">
                     <label className="text-[11px] font-bold uppercase tracking-wider text-neutral-700">
-                      Assign Intervention Videos ({selectedVideos.length} selected)
+                      2. Select 1 Individual Video * (Single Video per PIN)
                     </label>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSelectedVideos(
-                          selectedVideos.length === interventions.length
-                            ? []
-                            : interventions.map((v) => v.id)
-                        )
-                      }
-                      className="text-[10px] text-neutral-600 hover:text-black font-semibold"
-                    >
-                      {selectedVideos.length === interventions.length ? 'Deselect All' : 'Select All'}
-                    </button>
+                    <span className="text-[10px] font-mono text-neutral-500">
+                      {selectedVideoId ? '1 Selected' : 'None Selected'}
+                    </span>
                   </div>
 
                   <div className="max-h-56 overflow-y-auto space-y-1.5 border border-neutral-200 rounded p-2 bg-neutral-50/50">
@@ -402,16 +444,17 @@ export const PsychologistDashboard: React.FC = () => {
                         className="flex items-center gap-2 p-1.5 rounded hover:bg-neutral-100 cursor-pointer text-xs"
                       >
                         <input
-                          type="checkbox"
-                          checked={selectedVideos.includes(video.id)}
-                          onChange={() => toggleVideoSelection(video.id)}
-                          className="rounded border-neutral-400 text-black focus:ring-black"
+                          type="radio"
+                          name="psychSinglePinVideo"
+                          checked={selectedVideoId === video.id}
+                          onChange={() => setSelectedVideoId(video.id)}
+                          className="border-neutral-400 text-black focus:ring-black"
                         />
                         <span className="font-medium text-neutral-900 truncate">
                           {video.title}
                         </span>
-                        <span className="text-[10px] font-mono text-neutral-400 ml-auto shrink-0">
-                          {video.duration}
+                        <span className="text-[10px] font-mono text-neutral-500 ml-auto shrink-0">
+                          {isVideoRestricted(video) ? 'PIN Locked' : 'Public'} · {video.duration}
                         </span>
                       </label>
                     ))}
@@ -423,7 +466,7 @@ export const PsychologistDashboard: React.FC = () => {
                   className="w-full bg-black text-white py-3 rounded text-xs font-semibold uppercase tracking-wider hover:bg-neutral-800 transition-colors flex items-center justify-center gap-2 shadow-xs"
                 >
                   <KeyRound className="w-3.5 h-3.5" />
-                  <span>Generate & Issue Access PIN</span>
+                  <span>Generate Single-Video PIN</span>
                 </button>
               </form>
             </div>

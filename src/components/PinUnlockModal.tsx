@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   KeyRound,
   X,
@@ -8,20 +8,25 @@ import {
   Unlock,
   ShieldCheck,
   Sparkles,
-  MessageCircle
+  MessageCircle,
+  Loader2,
+  Film
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { useApp } from '../context/AppContext';
 import { useNavigate } from 'react-router-dom';
 import { buildPatientGeneralWhatsAppUrl } from '../lib/whatsappUtils';
 
+import { InterventionVideo } from '../types';
+
 export const PinUnlockModal: React.FC = () => {
   const {
     pinModalOpen,
     setPinModalOpen,
+    pinTargetVideo,
+    setActiveVideo,
+    interventions,
     verifyAndUnlockPin,
-    activeUnlockedPin,
-    unlockedVideoIds,
     currentUser
   } = useApp();
 
@@ -29,50 +34,81 @@ export const PinUnlockModal: React.FC = () => {
   const [pinCode, setPinCode] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+  const [isVerifying, setIsVerifying] = useState(false);
   const [unlockedDetails, setUnlockedDetails] = useState<{
     code: string;
     count: number;
     patientName: string;
+    video?: InterventionVideo;
   } | null>(null);
+
+  useEffect(() => {
+    if (pinModalOpen) {
+      setPinCode('');
+      setErrorMsg('');
+      setSuccessMsg('');
+      setUnlockedDetails(null);
+      setIsVerifying(false);
+    }
+  }, [pinModalOpen, pinTargetVideo?.id]);
 
   if (!pinModalOpen) return null;
 
-  const handleUnlock = (codeToVerify?: string) => {
+  const handleClose = () => {
+    setPinModalOpen(false);
+    setPinCode('');
+    setErrorMsg('');
+    setSuccessMsg('');
+    setUnlockedDetails(null);
+  };
+
+  const handleUnlock = async (codeToVerify?: string) => {
+    if (isVerifying) return;
     const code = (codeToVerify || pinCode).trim();
     if (!code) {
-      setErrorMsg('Please enter an access PIN code.');
+      setErrorMsg('Please enter the private access PIN issued for this video.');
       return;
     }
 
     setErrorMsg('');
-    const result = verifyAndUnlockPin(code);
+    setIsVerifying(true);
+    try {
+      const result = await verifyAndUnlockPin(code, pinTargetVideo?.id);
 
-    if (result.success && result.pin) {
-      setSuccessMsg(result.message);
-      setUnlockedDetails({
-        code: result.pin.code,
-        count: result.pin.assignedVideoIds.length,
-        patientName: result.pin.patientName
-      });
+      if (result.success && result.pin) {
+        // Fire subtle celebratory confetti
+        confetti({
+          particleCount: 50,
+          spread: 60,
+          origin: { y: 0.6 },
+          colors: ['#171717', '#525252', '#a3a3a3', '#059669']
+        });
 
-      // Fire subtle celebratory confetti
-      confetti({
-        particleCount: 60,
-        spread: 60,
-        origin: { y: 0.6 },
-        colors: ['#171717', '#525252', '#a3a3a3', '#059669']
-      });
-    } else {
-      setErrorMsg(result.message);
-      setSuccessMsg('');
+        // If user clicked a specific PIN-protected video, open that exact video immediately on its issued PIN
+        if (pinTargetVideo) {
+          const targetToPlay = pinTargetVideo;
+          handleClose();
+          setActiveVideo(targetToPlay);
+          return;
+        }
+
+        const matchedVideo = interventions.find((v) =>
+          result.pin?.assignedVideoIds.includes(v.id)
+        );
+        setSuccessMsg(result.message);
+        setUnlockedDetails({
+          code: result.pin.code,
+          count: result.pin.assignedVideoIds.length,
+          patientName: result.pin.patientName,
+          video: matchedVideo
+        });
+      } else {
+        setErrorMsg(result.message);
+        setSuccessMsg('');
+      }
+    } finally {
+      setIsVerifying(false);
     }
-  };
-
-  const handleClose = () => {
-    setPinModalOpen(false);
-    setErrorMsg('');
-    setSuccessMsg('');
-    setUnlockedDetails(null);
   };
 
   const handleGoToLibrary = () => {
@@ -121,9 +157,17 @@ export const PinUnlockModal: React.FC = () => {
                   Access Granted
                 </h4>
                 <p className="text-xs text-neutral-600 mt-1 max-w-xs mx-auto">
-                  Welcome, <span className="font-semibold text-neutral-900">{unlockedDetails.patientName}</span>. Your Psychologist has authorized{' '}
-                  <span className="font-bold text-neutral-900">{unlockedDetails.count} private intervention sessions</span> under code{' '}
-                  <span className="font-mono font-semibold bg-neutral-100 px-1.5 py-0.5 rounded border border-neutral-300">{unlockedDetails.code}</span>.
+                  Welcome, <span className="font-semibold text-neutral-900">{unlockedDetails.patientName}</span>. Code{' '}
+                  <span className="font-mono font-semibold bg-neutral-100 px-1.5 py-0.5 rounded border border-neutral-300">{unlockedDetails.code}</span>{' '}
+                  {unlockedDetails.video ? (
+                    <>
+                      unlocked <span className="font-bold text-neutral-900">&quot;{unlockedDetails.video.title}&quot;</span>.
+                    </>
+                  ) : (
+                    <>
+                      authorized <span className="font-bold text-neutral-900">{unlockedDetails.count} private session</span>.
+                    </>
+                  )}
                 </p>
               </div>
 
@@ -134,20 +178,63 @@ export const PinUnlockModal: React.FC = () => {
                 </span>
               </div>
 
-              <div className="pt-2 flex gap-3">
+              <div className="pt-2 flex flex-col gap-2">
+                {unlockedDetails.video && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const vid = unlockedDetails.video!;
+                      handleClose();
+                      setActiveVideo(vid);
+                    }}
+                    className="w-full bg-black text-white py-2.5 rounded font-semibold text-xs uppercase tracking-wider hover:bg-neutral-800 transition-colors shadow-xs"
+                  >
+                    Watch Unlocked Video Now
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleGoToLibrary}
-                  className="w-full bg-black text-white py-2.5 rounded font-semibold text-xs uppercase tracking-wider hover:bg-neutral-800 transition-colors shadow-xs"
+                  className={`w-full py-2.5 rounded font-semibold text-xs uppercase tracking-wider transition-colors ${
+                    unlockedDetails.video
+                      ? 'border border-neutral-300 text-neutral-800 hover:border-black'
+                      : 'bg-black text-white hover:bg-neutral-800 shadow-xs'
+                  }`}
                 >
-                  View Unlocked Sessions
+                  View in Library
                 </button>
               </div>
             </div>
           ) : (
             <>
+              {pinTargetVideo && (
+                <div className="p-3 bg-neutral-950 text-white rounded-lg flex items-center gap-3">
+                  {pinTargetVideo.thumbnailUrl ? (
+                    <img
+                      src={pinTargetVideo.thumbnailUrl}
+                      alt={pinTargetVideo.title}
+                      className="w-14 h-10 rounded object-cover shrink-0 opacity-85"
+                    />
+                  ) : (
+                    <div className="w-14 h-10 rounded bg-neutral-800 flex items-center justify-center shrink-0">
+                      <Film className="w-4 h-4 text-neutral-300" />
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-mono uppercase tracking-wider text-amber-300 block">
+                      PIN-Protected Session
+                    </span>
+                    <p className="text-xs font-semibold text-white truncate">
+                      {pinTargetVideo.title}
+                    </p>
+                  </div>
+                </div>
+              )}
+
               <p className="text-xs text-neutral-600 leading-relaxed">
-                Following your psychological consultation at Reality Mind Clinic, your Psychologist issues a unique access code. Enter your code below to decrypt and unlock your assigned clinical exercises and video guidance.
+                {pinTargetVideo
+                  ? 'Enter the exact private access PIN issued by your Psychologist for this video session to unlock and watch it.'
+                  : 'Following your psychological consultation at Reality Mind Clinic, your Psychologist issues a unique access code. Enter your code below to decrypt and unlock your assigned clinical exercises and video guidance.'}
               </p>
 
               <div>
@@ -165,15 +252,26 @@ export const PinUnlockModal: React.FC = () => {
                     onKeyDown={(e) => e.key === 'Enter' && handleUnlock()}
                     placeholder="Enter your private access PIN"
                     autoComplete="off"
+                    autoFocus
                     className="flex-1 min-w-0 uppercase font-mono tracking-widest px-3.5 py-2.5 text-sm border border-neutral-300 rounded focus:outline-hidden focus:border-black focus:ring-1 focus:ring-black bg-neutral-50/50"
                   />
                   <button
                     type="button"
+                    disabled={isVerifying}
                     onClick={() => handleUnlock()}
-                    className="bg-black text-white px-5 py-2.5 text-xs font-semibold uppercase tracking-wider rounded hover:bg-neutral-800 transition-colors flex items-center justify-center gap-1.5 shrink-0"
+                    className="bg-black text-white px-5 py-2.5 text-xs font-semibold uppercase tracking-wider rounded hover:bg-neutral-800 disabled:opacity-60 transition-colors flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
                   >
-                    <Unlock className="w-3.5 h-3.5" />
-                    <span>Unlock</span>
+                    {isVerifying ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Verifying...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Unlock className="w-3.5 h-3.5" />
+                        <span>{pinTargetVideo ? 'Unlock & Watch' : 'Unlock'}</span>
+                      </>
+                    )}
                   </button>
                 </div>
 

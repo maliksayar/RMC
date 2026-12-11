@@ -90,6 +90,9 @@ export const PatientPortal: React.FC = () => {
     setActiveVideo,
     setActiveArticle,
     setPinModalOpen,
+    openPinModal,
+    canAccessVideo,
+    isVideoRestricted,
     setBookingModalOpen,
     verifyAndUnlockPin,
     updateUserProfile,
@@ -243,11 +246,11 @@ export const PatientPortal: React.FC = () => {
     return () => clearTimeout(timer);
   }, [isBreathing, breathPhase, breathCount]);
 
-  const handleInlinePinSubmit = (e: React.FormEvent) => {
+  const handleInlinePinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pinInput.trim()) return;
 
-    const res = verifyAndUnlockPin(pinInput);
+    const res = await verifyAndUnlockPin(pinInput);
     if (res.success) {
       setPinFeedback({
         type: 'success',
@@ -313,11 +316,7 @@ export const PatientPortal: React.FC = () => {
 
   const unreadNotifCount = patientNotifications.filter((n) => !n.read).length;
 
-  const unlockedVideos = interventions.filter((v) =>
-    v.isRestricted === false ||
-    unlockedVideoIds.includes(v.id) ||
-    Boolean(activeUnlockedPin?.assignedVideoIds?.includes(v.id))
-  );
+  const unlockedVideos = interventions.filter((v) => canAccessVideo(v));
 
   const filteredPrescribedVideos = interventions.filter((v) => {
     const matchFilter = videoFilter === 'all' || v.category.toLowerCase().includes(videoFilter.toLowerCase());
@@ -717,11 +716,8 @@ export const PatientPortal: React.FC = () => {
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
               {filteredPrescribedVideos.map((video) => {
-                const isPublic = video.isRestricted === false;
-                const isUnlocked =
-                  isPublic ||
-                  unlockedVideoIds.includes(video.id) ||
-                  Boolean(activeUnlockedPin?.assignedVideoIds?.includes(video.id));
+                const isPublic = !isVideoRestricted(video);
+                const isUnlocked = canAccessVideo(video);
 
                 return (
                   <div
@@ -801,7 +797,7 @@ export const PatientPortal: React.FC = () => {
                           if (isUnlocked) {
                             setActiveVideo(video);
                           } else {
-                            setPinModalOpen(true);
+                            openPinModal(video);
                           }
                         }}
                         className={`w-full py-2.5 rounded-lg text-xs font-semibold uppercase tracking-wider flex items-center justify-center gap-2 transition-colors shadow-xs cursor-pointer ${

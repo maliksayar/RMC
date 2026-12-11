@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   User,
   UserRole,
@@ -38,13 +38,25 @@ interface AppContextType {
   switchRole: (role: UserRole) => void;
   updateUserProfile: (updates: Partial<User>) => Promise<boolean>;
   loginAs: (user: User) => void;
-  loginWithSupabase: (email: string, password: string) => Promise<{ success: boolean; message?: string; role?: UserRole }>;
-  signUpWithSupabase: (data: SignUpData) => Promise<{ success: boolean; message?: string; role?: UserRole; autoLoggedIn?: boolean }>;
+  loginWithSupabase: (
+    email: string,
+    password: string
+  ) => Promise<{
+    success: boolean;
+    message?: string;
+    errorCode?: 'email_not_confirmed' | 'invalid_credentials' | 'other';
+    role?: UserRole;
+  }>;
+  signUpWithSupabase: (
+    data: SignUpData
+  ) => Promise<{ success: boolean; message?: string; role?: UserRole; autoLoggedIn?: boolean }>;
   logout: () => void;
 
   // Interventions
   interventions: InterventionVideo[];
   unlockedVideoIds: string[];
+  isVideoRestricted: (video: InterventionVideo) => boolean;
+  canAccessVideo: (video: InterventionVideo) => boolean;
   addIntervention: (video: Omit<InterventionVideo, 'id'>) => void;
   updateIntervention: (id: string, updates: Partial<InterventionVideo>) => void;
   deleteIntervention: (id: string) => Promise<boolean>;
@@ -52,14 +64,20 @@ interface AppContextType {
   // PINs
   pins: AccessPin[];
   activeUnlockedPin: AccessPin | null;
-  verifyAndUnlockPin: (code: string) => { success: boolean; message: string; pin?: AccessPin };
+  unlockedPinCodes: string[];
+  getUnlockedPinForVideo: (videoId: string) => AccessPin | null;
+  verifyAndUnlockPin: (
+    code: string,
+    targetVideoId?: string
+  ) => Promise<{ success: boolean; message: string; pin?: AccessPin }>;
   generatePin: (
     patientName: string,
     assignedVideoIds: string[],
     expiryDays?: number,
     notes?: string,
     targetPatientId?: string
-  ) => AccessPin;
+  ) => Promise<AccessPin & { _cloudSynced?: boolean; _syncError?: string }>;
+  pinSyncError: string | null;
   revokePin: (pinId: string) => Promise<boolean>;
   deletePin: (pinId: string) => Promise<boolean>;
 
@@ -104,6 +122,8 @@ interface AppContextType {
   // Global Modals State
   pinModalOpen: boolean;
   setPinModalOpen: (open: boolean) => void;
+  pinTargetVideo: InterventionVideo | null;
+  openPinModal: (targetVideo?: InterventionVideo | null) => void;
   bookingModalOpen: boolean;
   setBookingModalOpen: (open: boolean) => void;
   authModalOpen: boolean;
@@ -171,8 +191,70 @@ const MY_BOOKINGS_KEY = 'rmc_my_booking_ids';
 const NOTIFS_KEY = 'rmc_notifications';
 const READ_NOTIFS_KEY_PREFIX = 'rmc_read_notif_ids_';
 const DISMISSED_NOTIFS_KEY_PREFIX = 'rmc_dismissed_notif_ids_';
+const UNLOCKED_PINS_KEY_PREFIX = 'rmc_unlocked_pin_codes_';
 const SOUND_ALERTS_KEY = 'rmc_sound_alerts';
 const DEVICE_ID_KEY = 'rmc_client_device_id';
+
+const isPinActive = (pin: AccessPin): boolean => {
+  if (!pin || pin.status !== 'active') return false;
+  const expiryTime = new Date(pin.expiresAt).getTime();
+  return Number.isNaN(expiryTime) ? false : expiryTime > Date.now();
+};
+
+/**
+ * Enforces single-patient ownership when a signed-in patient attempts to verify or use a PIN.
+ * Doctor/Admin always passes; unauthenticated WhatsApp recipients can unlock their own single-video PIN.
+ */
+const doesPinBelongToViewer = (
+  pin: AccessPin,
+  user: User | null,
+  appointments: Appointment[]
+): boolean => {
+  if (!user || isUserAdmin(user) || user.role === 'psychologist') {
+    return true;
+  }
+
+  const userEmail = (user.email || '').toLowerCase().trim();
+  const userPhoneTail = (user.phone || '').replace(/\D/g, '').slice(-10);
+  const userName = (user.name || '').toLowerCase().trim();
+
+  const pinPatientId = (pin.patientId || '').trim();
+  const pinPatientIdLower = pinPatientId.toLowerCase();
+  const pinPhoneTail = pinPatientId.replace(/\D/g, '').slice(-10);
+  const pinPatientName = (pin.patientName || '').toLowerCase().trim();
+
+  if (pinPatientId && user.id && pinPatientId === user.id) return true;
+  if (pinPatientIdLower && userEmail && pinPatientIdLower === userEmail) return true;
+  if (userPhoneTail.length >= 10 && pinPhoneTail.length >= 10 && pinPhoneTail === userPhoneTail) return true;
+
+  // Match via any of this logged-in patient's appointments
+  const matchedViaAppointment = appointments.some((apt) => {
+    const ownsApt =
+      (user.id && apt.patientId === user.id) ||
+      (userEmail && apt.patientEmail?.toLowerCase().trim() === userEmail) ||
+      (userPhoneTail.length >= 10 && apt.patientPhone?.replace(/\D/g, '').slice(-10) === userPhoneTail);
+    if (!ownsApt) return false;
+    return (
+      (pinPatientId && apt.id === pinPatientId) ||
+      (pinPatientId && apt.patientId && apt.patientId === pinPatientId) ||
+      (pinPatientIdLower && apt.patientEmail?.toLowerCase().trim() === pinPatientIdLower)
+    );
+  });
+  if (matchedViaAppointment) return true;
+
+  // Manual/walk-in PIN without account binding only matches if patient's full name matches
+  if (pinPatientId.startsWith('pat-') && userName && pinPatientName === userName) {
+    return true;
+  }
+
+  return false;
+};
+
+const isVideoRestrictedFn = (video: InterventionVideo): boolean => {
+  if (video.isRestricted === true) return true;
+  if (video.isRestricted === false) return false;
+  return video.resourceKind !== 'educational';
+};
 
 const getClientDeviceId = (): string => {
   try {
@@ -302,30 +384,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return [];
   });
 
-  // Active unlocked PIN
+  // Active unlocked PIN (validated live against pins table)
   const [activeUnlockedPin, setActiveUnlockedPin] = useState<AccessPin | null>(() => {
     const saved = localStorage.getItem('rmc_active_pin');
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (parsed && !DUMMY_PIN_IDS.has(parsed.id)) return parsed;
+        if (parsed && !DUMMY_PIN_IDS.has(parsed.id) && isPinActive(parsed)) return parsed;
       } catch (e) {}
     }
     return null;
   });
 
-  // Unlocked video IDs
-  const [unlockedVideoIds, setUnlockedVideoIds] = useState<string[]>(() => {
-    const saved = localStorage.getItem('rmc_unlocked_videos');
-    if (saved) {
+  // Per-viewer unlocked PIN codes (always cleared on logout / account switch; never blindly cached across PIN revocations)
+  const [unlockedPinCodes, setUnlockedPinCodes] = useState<string[]>(() => {
+    // Purge legacy unscoped cached video unlocks so PIN protection is strictly enforced
+    try {
+      localStorage.removeItem('rmc_unlocked_videos');
+    } catch {}
+    const initialViewer = (() => {
       try {
-        const parsed: string[] = JSON.parse(saved);
-        return parsed.filter((id) => !DUMMY_VIDEO_IDS.has(id));
-      } catch (e) {
-        return [];
-      }
-    }
-    return [];
+        const savedUser = localStorage.getItem('rmc_current_user');
+        if (savedUser) {
+          const parsed = JSON.parse(savedUser);
+          if (parsed && (parsed.id || parsed.email)) return getViewerKey(parsed);
+        }
+      } catch {}
+      return `guest_${getClientDeviceId()}`;
+    })();
+    return readIdList(`${UNLOCKED_PINS_KEY_PREFIX}${initialViewer}`);
   });
 
   // Appointments (Dynamic patient bookings & doctor roster)
@@ -416,6 +503,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [lastAppointmentsSyncAt, setLastAppointmentsSyncAt] = useState<string | null>(null);
   const [appointmentSyncError, setAppointmentSyncError] = useState<string | null>(null);
   const [notificationSyncError, setNotificationSyncError] = useState<string | null>(null);
+  const [pinSyncError, setPinSyncError] = useState<string | null>(null);
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(() => getPendingAptIds().length);
   const [realtimeStatus, setRealtimeStatus] = useState<'connecting' | 'connected' | 'polling'>('connecting');
   const [liveToast, setLiveToast] = useState<LiveToastAlert | null>(null);
@@ -433,6 +521,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   isAdminRef.current = isAdmin;
   const currentUserRef = useRef(currentUser);
   currentUserRef.current = currentUser;
+  const interventionsRef = useRef(interventions);
+  interventionsRef.current = interventions;
+  const pinsRef = useRef(pins);
+  pinsRef.current = pins;
+  const activeUnlockedPinRef = useRef(activeUnlockedPin);
+  activeUnlockedPinRef.current = activeUnlockedPin;
+  const unlockedPinCodesRef = useRef(unlockedPinCodes);
+  unlockedPinCodesRef.current = unlockedPinCodes;
+  const pinsLoadedFromCloudRef = useRef(false);
   const soundAlertsRef = useRef(soundAlertsEnabled);
   soundAlertsRef.current = soundAlertsEnabled;
   const appointmentsRef = useRef(appointments);
@@ -489,22 +586,131 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   // Modal states
-  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [pinModalOpen, setPinModalOpenState] = useState(false);
+  const [pinTargetVideo, setPinTargetVideo] = useState<InterventionVideo | null>(null);
   const [bookingModalOpen, setBookingModalOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'signin' | 'signup'>('signin');
-  const [activeVideo, setActiveVideo] = useState<InterventionVideo | null>(null);
+  const [activeVideo, setActiveVideoState] = useState<InterventionVideo | null>(null);
   const [activeArticle, setActiveArticle] = useState<BlogArticle | null>(null);
+
+  const setPinModalOpen = useCallback((open: boolean) => {
+    setPinModalOpenState(open);
+    if (!open) setPinTargetVideo(null);
+  }, []);
+
+  const openPinModal = useCallback((targetVideo: InterventionVideo | null = null) => {
+    setPinTargetVideo(targetVideo);
+    setPinModalOpenState(true);
+  }, []);
 
   const openAuthModal = (mode: 'signin' | 'signup' = 'signin') => {
     setAuthModalMode(mode);
     setAuthModalOpen(true);
   };
 
-  // Switch per-user read/dismissed lists cleanly whenever user logs in/out or changes account
+  // Strict per-video PIN verification helpers (reads live refs so post-unlock opening never suffers stale closures)
+  const getActiveUnlockedPinObjects = useCallback((): AccessPin[] => {
+    const codeSet = new Set(unlockedPinCodesRef.current.map((c) => c.toUpperCase()));
+    if (activeUnlockedPinRef.current?.code) {
+      codeSet.add(activeUnlockedPinRef.current.code.toUpperCase());
+    }
+    if (codeSet.size === 0) return [];
+
+    const matchedFromCloud = pinsRef.current.filter(
+      (p) =>
+        codeSet.has(p.code.toUpperCase()) &&
+        isPinActive(p) &&
+        !deletedPinIdsRef.current.has(p.id) &&
+        doesPinBelongToViewer(p, currentUserRef.current, appointmentsRef.current)
+    );
+    if (matchedFromCloud.length > 0 || pinsLoadedFromCloudRef.current) {
+      return matchedFromCloud;
+    }
+
+    // Fallback before initial cloud load or offline mode
+    if (
+      activeUnlockedPinRef.current &&
+      codeSet.has(activeUnlockedPinRef.current.code.toUpperCase()) &&
+      isPinActive(activeUnlockedPinRef.current) &&
+      !deletedPinIdsRef.current.has(activeUnlockedPinRef.current.id) &&
+      doesPinBelongToViewer(activeUnlockedPinRef.current, currentUserRef.current, appointmentsRef.current)
+    ) {
+      return [activeUnlockedPinRef.current];
+    }
+    return [];
+  }, []);
+
+  const getUnlockedPinForVideo = useCallback(
+    (videoId: string): AccessPin | null => {
+      const activeList = getActiveUnlockedPinObjects();
+      return activeList.find((p) => p.assignedVideoIds.includes(videoId)) || null;
+    },
+    [getActiveUnlockedPinObjects]
+  );
+
+  const canAccessVideo = useCallback(
+    (video: InterventionVideo): boolean => {
+      if (isAdminRef.current || currentUserRef.current?.role === 'psychologist') {
+        return true;
+      }
+      if (!isVideoRestrictedFn(video)) {
+        return true;
+      }
+      return Boolean(getUnlockedPinForVideo(video.id));
+    },
+    [getUnlockedPinForVideo]
+  );
+
+  const setActiveVideo = useCallback(
+    (video: InterventionVideo | null) => {
+      if (!video) {
+        setActiveVideoState(null);
+        return;
+      }
+      if (!canAccessVideo(video)) {
+        openPinModal(video);
+        return;
+      }
+      setActiveVideoState(video);
+    },
+    [canAccessVideo, openPinModal]
+  );
+
+  // Derived unlocked video IDs strictly from currently active non-revoked PINs (or Doctor role)
+  const unlockedVideoIds = useMemo(() => {
+    if (isAdmin || role === 'psychologist') {
+      return interventions.map((v) => v.id);
+    }
+    const activeSet = new Set<string>();
+    const codeSet = new Set(unlockedPinCodes.map((c) => c.toUpperCase()));
+    if (activeUnlockedPin?.code) codeSet.add(activeUnlockedPin.code.toUpperCase());
+
+    const sourcePins =
+      pins.length > 0 || pinsLoadedFromCloudRef.current
+        ? pins
+        : activeUnlockedPin
+        ? [activeUnlockedPin]
+        : [];
+
+    sourcePins.forEach((p) => {
+      if (
+        codeSet.has(p.code.toUpperCase()) &&
+        isPinActive(p) &&
+        !deletedPinIdsRef.current.has(p.id) &&
+        doesPinBelongToViewer(p, currentUser, appointments)
+      ) {
+        p.assignedVideoIds.forEach((vid) => activeSet.add(vid));
+      }
+    });
+    return Array.from(activeSet);
+  }, [isAdmin, role, interventions, pins, unlockedPinCodes, activeUnlockedPin, currentUser, appointments]);
+
+  // Switch per-user read/dismissed/unlocked-PIN lists cleanly whenever user logs in/out or changes account
   useEffect(() => {
     setReadNotifIds(readIdList(`${READ_NOTIFS_KEY_PREFIX}${viewerStorageKey}`));
     setDismissedNotifIds(readIdList(`${DISMISSED_NOTIFS_KEY_PREFIX}${viewerStorageKey}`));
+    setUnlockedPinCodes(readIdList(`${UNLOCKED_PINS_KEY_PREFIX}${viewerStorageKey}`));
   }, [viewerStorageKey]);
 
   // Sync to localStorage
@@ -527,8 +733,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [activeUnlockedPin]);
 
   useEffect(() => {
-    localStorage.setItem('rmc_unlocked_videos', JSON.stringify(unlockedVideoIds));
-  }, [unlockedVideoIds]);
+    localStorage.setItem(`${UNLOCKED_PINS_KEY_PREFIX}${viewerStorageKey}`, JSON.stringify(unlockedPinCodes));
+  }, [unlockedPinCodes, viewerStorageKey]);
 
   useEffect(() => {
     localStorage.setItem('rmc_appointments', JSON.stringify(appointments));
@@ -876,12 +1082,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           isAdminRef.current = isUserAdmin(activeUser);
           setCurrentUser(activeUser);
           localStorage.setItem('rmc_current_user', JSON.stringify(activeUser));
-
-          if (activeUser.role === 'admin' || activeUser.role === 'psychologist') {
-            setUnlockedVideoIds(interventions.map((v) => v.id));
-          } else if (activeUser.unlockedVideoIds && activeUser.unlockedVideoIds.length > 0) {
-            setUnlockedVideoIds(activeUser.unlockedVideoIds);
-          }
         } else {
           // If Supabase has no active session, restore whatever authenticated user is cached in localStorage
           const saved = localStorage.getItem('rmc_current_user');
@@ -892,11 +1092,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 currentUserRef.current = parsed;
                 isAdminRef.current = isUserAdmin(parsed);
                 setCurrentUser(parsed);
-                if (isUserAdmin(parsed)) {
-                  setUnlockedVideoIds(interventions.map((v) => v.id));
-                } else if (parsed.unlockedVideoIds && parsed.unlockedVideoIds.length > 0) {
-                  setUnlockedVideoIds(parsed.unlockedVideoIds);
-                }
               }
             } catch (e) {
               console.warn('Could not restore cached session:', e);
@@ -944,10 +1139,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         localStorage.setItem('rmc_current_user', JSON.stringify(activeUser));
 
         if (isUserAdmin(activeUser)) {
-          setUnlockedVideoIds(interventions.map((v) => v.id));
           dbService.getProfiles().then((p) => p && setRegisteredUsers(p)).catch(() => {});
-        } else {
-          setUnlockedVideoIds(activeUser.unlockedVideoIds || []);
         }
 
         // Refresh protected/user-scoped records immediately upon sign-in
@@ -969,18 +1161,77 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isAdminRef.current = false;
         initialNotifsSyncedRef.current = false;
         seenNotifIdsRef.current.clear();
+        activeUnlockedPinRef.current = null;
+        unlockedPinCodesRef.current = [];
         setLiveToast(null);
         setCurrentUser(null);
         localStorage.removeItem('rmc_current_user');
         localStorage.removeItem('rmc_active_pin');
         localStorage.removeItem(MY_BOOKINGS_KEY);
+        localStorage.removeItem(`${UNLOCKED_PINS_KEY_PREFIX}guest_${getClientDeviceId()}`);
         setLocalBookingIds([]);
-        setUnlockedVideoIds([]);
+        setUnlockedPinCodes([]);
         setActiveUnlockedPin(null);
       }
     });
 
-    // 2. Fetch data from Supabase DB
+    const reconcilePinsFromCloud = (mergedPins: AccessPin[]) => {
+      pinsLoadedFromCloudRef.current = true;
+      pinsRef.current = mergedPins;
+      setPins(mergedPins);
+
+      const activeByCode = new Map(
+        mergedPins.filter(isPinActive).map((p) => [p.code.toUpperCase(), p])
+      );
+
+      // Revoke or clear stale activeUnlockedPin if revoked/expired/deleted on server
+      if (activeUnlockedPinRef.current) {
+        const refreshed = activeByCode.get(activeUnlockedPinRef.current.code.toUpperCase()) || null;
+        activeUnlockedPinRef.current = refreshed;
+        setActiveUnlockedPin(refreshed);
+      }
+
+      // Drop any locally cached PIN codes that were revoked, deleted, or expired in DB
+      const filteredCodes = unlockedPinCodesRef.current.filter((code) =>
+        activeByCode.has(code.toUpperCase())
+      );
+      if (filteredCodes.length !== unlockedPinCodesRef.current.length) {
+        unlockedPinCodesRef.current = filteredCodes;
+        setUnlockedPinCodes(filteredCodes);
+      }
+    };
+
+    const syncInterventionsFromCloud = async () => {
+      const fresh = await dbService.getInterventions();
+      if (fresh !== null) {
+        const clean = fresh.filter(
+          (v) => !DUMMY_VIDEO_IDS.has(v.id) && !deletedVideoIdsRef.current.has(v.id)
+        );
+        const pendingSet = new Set(getPendingVideoIds());
+        const serverIds = new Set(clean.map((v) => v.id));
+        setInterventions((prev) => {
+          const unsynced = prev.filter(
+            (v) => !serverIds.has(v.id) && pendingSet.has(v.id) && !deletedVideoIdsRef.current.has(v.id)
+          );
+          return [...clean, ...unsynced];
+        });
+      }
+    };
+
+    const syncPinsFromCloud = async () => {
+      const freshPins = await dbService.getPins();
+      if (freshPins !== null) {
+        const clean = freshPins.filter(
+          (p) => !DUMMY_PIN_IDS.has(p.id) && !deletedPinIdsRef.current.has(p.id)
+        );
+        const pendingPinSet = new Set(getPendingPinIds());
+        const serverPinIds = new Set(clean.map((p) => p.id));
+        const unsynced = pinsRef.current.filter(
+          (p) => !serverPinIds.has(p.id) && pendingPinSet.has(p.id) && !deletedPinIdsRef.current.has(p.id)
+        );
+        reconcilePinsFromCloud([...clean, ...unsynced]);
+      }
+    };
     const loadSupabaseData = async () => {
       try {
         const [dbInterventions, , dbPins, dbArticles, , dbMoments, dbProfiles] = await Promise.all([
@@ -1064,7 +1315,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (pendingPinSet.has(p.id)) removePendingPinId(p.id);
           });
 
-          setPins([...cleanPins, ...pendingLocalPins]);
+          reconcilePinsFromCloud([...cleanPins, ...pendingLocalPins]);
         }
 
         if (dbArticles !== null) {
@@ -1132,14 +1383,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'interventions' },
-        async () => {
-          const fresh = await dbService.getInterventions();
-          if (fresh) {
-            setInterventions(
-              fresh.filter((v) => !DUMMY_VIDEO_IDS.has(v.id) && !deletedVideoIdsRef.current.has(v.id))
-            );
-          }
-        }
+        syncInterventionsFromCloud
       )
       .subscribe();
 
@@ -1163,12 +1407,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'access_pins' },
-        async () => {
-          const freshPins = await dbService.getPins();
-          if (freshPins) {
-            setPins(freshPins.filter((p) => !DUMMY_PIN_IDS.has(p.id) && !deletedPinIdsRef.current.has(p.id)));
-          }
-        }
+        syncPinsFromCloud
       )
       .subscribe();
 
@@ -1218,6 +1457,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setAppointments((prev) => prev.filter((apt) => apt.id !== payload.id));
         }
       })
+      .on('broadcast', { event: 'intervention_created' }, async ({ payload }) => {
+        const incoming = payload?.video as InterventionVideo | undefined;
+        if (incoming?.id && !deletedVideoIdsRef.current.has(incoming.id)) {
+          setInterventions((prev) =>
+            prev.some((v) => v.id === incoming.id) ? prev : [incoming, ...prev]
+          );
+        }
+        await syncInterventionsFromCloud();
+      })
+      .on('broadcast', { event: 'intervention_updated' }, async ({ payload }) => {
+        if (payload?.id && payload?.updates) {
+          setInterventions((prev) =>
+            prev.map((v) => (v.id === payload.id ? { ...v, ...payload.updates } : v))
+          );
+        }
+        await syncInterventionsFromCloud();
+      })
       .on('broadcast', { event: 'intervention_deleted' }, ({ payload }) => {
         if (payload?.id) {
           deletedVideoIdsRef.current.add(payload.id);
@@ -1225,11 +1481,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setInterventions((prev) => prev.filter((v) => v.id !== payload.id));
         }
       })
+      .on('broadcast', { event: 'pin_created' }, async ({ payload }) => {
+        const incomingPin = payload?.pin as AccessPin | undefined;
+        if (incomingPin?.id && !deletedPinIdsRef.current.has(incomingPin.id)) {
+          reconcilePinsFromCloud([
+            incomingPin,
+            ...pinsRef.current.filter((p) => p.id !== incomingPin.id)
+          ]);
+        }
+        await syncPinsFromCloud();
+      })
+      .on('broadcast', { event: 'pin_updated' }, async ({ payload }) => {
+        if (payload?.id && payload?.status) {
+          const next = pinsRef.current.map((p) =>
+            p.id === payload.id ? { ...p, status: payload.status } : p
+          );
+          reconcilePinsFromCloud(next);
+        }
+        await syncPinsFromCloud();
+      })
       .on('broadcast', { event: 'pin_deleted' }, ({ payload }) => {
         if (payload?.id) {
           deletedPinIdsRef.current.add(payload.id);
           removePendingPinId(payload.id);
-          setPins((prev) => prev.filter((p) => p.id !== payload.id));
+          reconcilePinsFromCloud(pinsRef.current.filter((p) => p.id !== payload.id));
         }
       })
       .on('broadcast', { event: 'article_deleted' }, ({ payload }) => {
@@ -1319,11 +1594,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
       .subscribe();
 
-    // 7. Focus, visibility, online recovery & fast adaptive poll so appointments + notifications always stay fresh
+    // 7. Focus, visibility, online recovery & fast adaptive poll so appointments, notifications, videos + PINs always stay fresh
     const handleSyncOnActive = () => {
       if (document.visibilityState === 'visible') {
         syncAppointmentsFromCloud();
         syncNotificationsFromCloud();
+        syncPinsFromCloud();
+        syncInterventionsFromCloud();
       }
     };
     window.addEventListener('focus', handleSyncOnActive);
@@ -1334,6 +1611,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (document.visibilityState === 'visible') {
         syncAppointmentsFromCloud();
         syncNotificationsFromCloud();
+        syncPinsFromCloud();
+        syncInterventionsFromCloud();
       }
     }, 5000);
 
@@ -1362,13 +1641,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setCurrentUser(resolvedUser);
       localStorage.setItem('rmc_current_user', JSON.stringify(resolvedUser));
 
-      if (isUserAdmin(resolvedUser)) {
-        setUnlockedVideoIds(interventions.map((v) => v.id));
-        if (isSupabaseConfigured) {
-          dbService.getProfiles().then((p) => p && setRegisteredUsers(p)).catch(() => {});
-        }
-      } else {
-        setUnlockedVideoIds(resolvedUser.unlockedVideoIds || []);
+      if (isUserAdmin(resolvedUser) && isSupabaseConfigured) {
+        dbService.getProfiles().then((p) => p && setRegisteredUsers(p)).catch(() => {});
       }
 
       if (refreshCloud) {
@@ -1376,7 +1650,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         syncNotificationsFromCloud();
       }
     },
-    [interventions, syncAppointmentsFromCloud, syncNotificationsFromCloud]
+    [syncAppointmentsFromCloud, syncNotificationsFromCloud]
   );
 
   const switchRole = (newRole: UserRole) => {
@@ -1419,15 +1693,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const loginWithSupabase = async (
     email: string,
     pass: string
-  ): Promise<{ success: boolean; message?: string; role?: UserRole; user?: User }> => {
+  ): Promise<{
+    success: boolean;
+    message?: string;
+    errorCode?: 'email_not_confirmed' | 'invalid_credentials' | 'other';
+    role?: UserRole;
+    user?: User;
+  }> => {
     if (!isSupabaseConfigured) {
-      return { success: false, message: 'Supabase credentials are not configured in .env yet.' };
+      return { success: false, errorCode: 'other', message: 'Supabase credentials are not configured in .env yet.' };
     }
     try {
-      const res = await authService.signIn(email, pass);
+      const cleanEmail = email.trim().toLowerCase();
+      const res = await authService.signIn(cleanEmail, pass);
       if (res?.user) {
         const profile = await dbService.getProfile(res.user.id);
-        const emailLower = (res.user.email || email).toLowerCase().trim();
+        const emailLower = (res.user.email || cleanEmail).toLowerCase().trim();
         const fallbackRole: UserRole =
           (res.user.user_metadata?.role as UserRole) ||
           (emailLower === 'realitymindclinic@gmail.com' || emailLower === 'doctor@realitymindclinic.com'
@@ -1437,7 +1718,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         const resolvedUser: User = {
           id: res.user.id,
-          email: res.user.email || email,
+          email: res.user.email || cleanEmail,
           name:
             profile?.name ||
             res.user.user_metadata?.name ||
@@ -1453,9 +1734,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         return { success: true, role: resolvedUser.role, user: resolvedUser };
       }
-      return { success: false, message: 'Could not log in with given credentials.' };
+      return { success: false, errorCode: 'other', message: 'Could not log in with given credentials.' };
     } catch (err: any) {
-      return { success: false, message: err?.message || 'Login error occurred.' };
+      const rawMsg = String(err?.message || '');
+      const rawCode = String(err?.code || '');
+      if (/email not confirmed/i.test(rawMsg) || rawCode === 'email_not_confirmed') {
+        return {
+          success: false,
+          errorCode: 'email_not_confirmed',
+          message:
+            'Your email address has not been verified yet. Open the verification link sent to your email (or click "Resend Verification Email" below).'
+        };
+      }
+      if (/invalid login credentials/i.test(rawMsg) || rawCode === 'invalid_credentials') {
+        return {
+          success: false,
+          errorCode: 'invalid_credentials',
+          message:
+            'Invalid email or password, or no account exists with this email yet. New patients should click "Register Account" first (booking an appointment alone does not create a login password).'
+        };
+      }
+      return { success: false, errorCode: 'other', message: rawMsg || 'Login error occurred.' };
     }
   };
 
@@ -1474,13 +1773,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const res = await authService.signUp({
         ...data,
+        email: emailLower,
         role: finalRole
       });
 
       if (res?.user) {
+        if (Array.isArray(res.user.identities) && res.user.identities.length === 0) {
+          return {
+            success: false,
+            message:
+              'An account with this email already exists. Please switch to "Log In" (or reset your password / resend confirmation email).'
+          };
+        }
+
         const newUser: User = {
           id: res.user.id,
-          email: data.email,
+          email: emailLower,
           name: data.name,
           phone: data.phone || '',
           role: finalRole,
@@ -1503,7 +1811,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           success: true,
           autoLoggedIn: false,
           role: finalRole,
-          message: 'Account registered! Please check your email to verify your address, then sign in.'
+          message:
+            'Account registered! Please check your email inbox/spam for the verification link before signing in.'
         };
       }
       return { success: false, message: 'Could not complete registration.' };
@@ -1524,13 +1833,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     isAdminRef.current = false;
     initialNotifsSyncedRef.current = false;
     seenNotifIdsRef.current.clear();
+    activeUnlockedPinRef.current = null;
+    unlockedPinCodesRef.current = [];
     setLiveToast(null);
     setCurrentUser(null);
     localStorage.removeItem('rmc_current_user');
     localStorage.removeItem('rmc_active_pin');
     localStorage.removeItem(MY_BOOKINGS_KEY);
+    localStorage.removeItem(`${UNLOCKED_PINS_KEY_PREFIX}guest_${getClientDeviceId()}`);
     setLocalBookingIds([]);
-    setUnlockedVideoIds([]);
+    setUnlockedPinCodes([]);
     setActiveUnlockedPin(null);
     syncNotificationsFromCloud();
   };
@@ -1555,15 +1867,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [broadcastLiveEvent]
   );
 
-  // Verify PIN logic
-  const verifyAndUnlockPin = (
-    code: string
-  ): { success: boolean; message: string; pin?: AccessPin } => {
+  // Verify PIN logic (always verifies live against Supabase + enforces per-video PIN matching)
+  const verifyAndUnlockPin = async (
+    code: string,
+    targetVideoId?: string
+  ): Promise<{ success: boolean; message: string; pin?: AccessPin }> => {
     const cleanCode = code.trim().toUpperCase();
-    const pin = pins.find((p) => p.code.toUpperCase() === cleanCode);
+    if (!cleanCode) {
+      return { success: false, message: 'Please enter an access PIN code.' };
+    }
+
+    let pin: AccessPin | null = null;
+    if (isSupabaseConfigured) {
+      const cloudPin = await dbService.getPinByCode(cleanCode);
+      if (cloudPin && !deletedPinIdsRef.current.has(cloudPin.id)) {
+        pin = cloudPin;
+        const nextPins = [cloudPin, ...pinsRef.current.filter((p) => p.id !== cloudPin.id)];
+        pinsRef.current = nextPins;
+        setPins(nextPins);
+      }
+    }
 
     if (!pin) {
-      return { success: false, message: 'Invalid PIN code. Please verify with your Psychologist.' };
+      pin =
+        pinsRef.current.find(
+          (p) => p.code.toUpperCase() === cleanCode && !deletedPinIdsRef.current.has(p.id)
+        ) || null;
+    }
+
+    if (!pin) {
+      return { success: false, message: 'Invalid PIN code. Please verify the exact code issued by your Psychologist.' };
     }
 
     if (pin.status === 'revoked') {
@@ -1571,21 +1904,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const expiryDate = new Date(pin.expiresAt);
-    if (expiryDate < new Date()) {
+    if (Number.isNaN(expiryDate.getTime()) || expiryDate.getTime() <= Date.now()) {
       return { success: false, message: 'This PIN has expired. Please contact the clinic for a refreshed code.' };
     }
 
-    // Success! Unlock videos
-    setActiveUnlockedPin(pin);
-    const updatedUnlocked = Array.from(new Set([...unlockedVideoIds, ...pin.assignedVideoIds]));
-    setUnlockedVideoIds(updatedUnlocked);
-
-    // If user is logged in, sync unlocked IDs to their profile in Supabase DB
-    if (currentUser?.id && isSupabaseConfigured) {
-      dbService.updateProfile(currentUser.id, {
-        unlockedVideoIds: updatedUnlocked
-      }).catch(console.warn);
+    // Strict single-patient check: signed-in patients can only unlock PINs issued specifically for them
+    if (!doesPinBelongToViewer(pin, currentUserRef.current, appointmentsRef.current)) {
+      return {
+        success: false,
+        message: `This PIN was issued exclusively for ${pin.patientName}. Single-patient PINs cannot be used from another patient's account.`
+      };
     }
+
+    // Strict per-video check: when unlocking a specific PIN-protected video, ensure this PIN was issued for THAT video
+    if (targetVideoId && !pin.assignedVideoIds.includes(targetVideoId)) {
+      const targetVideoTitle =
+        interventionsRef.current.find((v) => v.id === targetVideoId)?.title || 'this video';
+      const issuedVideoTitle =
+        interventionsRef.current.find((v) => pin.assignedVideoIds.includes(v.id))?.title;
+      return {
+        success: false,
+        message: issuedVideoTitle
+          ? `PIN ${pin.code} is issued for "${issuedVideoTitle}", not "${targetVideoTitle}". Each PIN unlocks only 1 assigned video.`
+          : `PIN ${pin.code} is not issued for "${targetVideoTitle}". Each PIN unlocks only 1 assigned video.`
+      };
+    }
+
+    // Success! Update refs synchronously so callers can open the video on the very next line
+    const normalizedPinCode = pin.code.toUpperCase();
+    const nextCodes = Array.from(
+      new Set([...unlockedPinCodesRef.current.map((c) => c.toUpperCase()), normalizedPinCode])
+    );
+    activeUnlockedPinRef.current = pin;
+    unlockedPinCodesRef.current = nextCodes;
+    setActiveUnlockedPin(pin);
+    setUnlockedPinCodes(nextCodes);
 
     const targetNotifUser = currentUser?.id || currentUser?.email || getClientDeviceId();
 
@@ -1603,7 +1956,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     return {
       success: true,
-      message: `PIN accepted! ${pin.assignedVideoIds.length} prescribed intervention sessions unlocked.`,
+      message: `PIN accepted! ${pin.assignedVideoIds.length} prescribed intervention session(s) unlocked.`,
       pin
     };
   };
@@ -1626,14 +1979,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [broadcastLiveEvent]
   );
 
-  // Generate PIN (Psychologist function)
-  const generatePin = (
+  // Generate PIN (Strict Single-PIN · Single-Video · Single-Patient Engine)
+  const generatePin = async (
     patientName: string,
     assignedVideoIds: string[],
     expiryDays: number = 30,
     notes?: string,
     targetPatientId?: string
-  ): AccessPin => {
+  ): Promise<AccessPin & { _cloudSynced?: boolean; _syncError?: string }> => {
+    const singleVideoId = assignedVideoIds[0];
+    if (!singleVideoId) {
+      throw new Error('Exactly one video must be selected to generate a PIN.');
+    }
+
     const randomSuffix = Math.floor(1000 + Math.random() * 9000);
     const code = `RMC-${randomSuffix}`;
     const now = new Date();
@@ -1641,29 +1999,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     expiry.setDate(now.getDate() + expiryDays);
 
     const cleanTargetId = targetPatientId?.trim();
+    const singleVideoList = [singleVideoId];
+    const assignedVideoTitle =
+      interventionsRef.current.find((v) => v.id === singleVideoId)?.title || 'Clinical Video Session';
+
     const newPin: AccessPin = {
       id: `pin-${Date.now()}`,
       code,
       patientId: cleanTargetId || `pat-${Date.now()}`,
-      patientName,
-      assignedVideoIds,
+      patientName: patientName.trim(),
+      assignedVideoIds: singleVideoList,
       createdAt: now.toISOString(),
       expiresAt: expiry.toISOString(),
       status: 'active',
       issuedBy: currentUser?.name || 'Yehya Hassan (Clinical Lead)',
-      notes: notes || 'Assigned tailored clinical guidance'
+      notes: notes || `Single-video access: ${assignedVideoTitle}`
     };
 
     addPendingPinId(newPin.id);
-    setPins((prev) => [newPin, ...prev]);
+    const nextPins = [newPin, ...pinsRef.current.filter((p) => p.id !== newPin.id)];
+    pinsRef.current = nextPins;
+    setPins(nextPins);
 
-    // STRICT PRIVACY: Only send a confidential private notification if targeted at an individual patient
-    if (cleanTargetId && cleanTargetId !== 'all') {
+    // STRICT PRIVACY: Only send a confidential private notification to that 1 target patient
+    if (cleanTargetId && cleanTargetId !== 'all' && !cleanTargetId.startsWith('pat-')) {
       const pinNotif: SystemNotification = {
         id: `notif-pin-${Date.now()}`,
         userId: cleanTargetId,
-        title: 'Private Prescription PIN Issued',
-        message: `Your confidential access PIN ${newPin.code} has been issued (${assignedVideoIds.length} clinical video sessions assigned). Do not share this code.`,
+        title: 'Private Single-Video PIN Issued',
+        message: `Your confidential access PIN ${newPin.code} has been issued exclusively for "${assignedVideoTitle}". Keep this code private.`,
         date: 'Just now',
         read: false,
         type: 'pin'
@@ -1671,27 +2035,53 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       persistNotification(pinNotif);
     }
 
+    let cloudSynced = false;
+    let syncError: string | undefined;
+
     if (isSupabaseConfigured) {
-      dbService
-        .createPin(newPin)
-        .then((res) => {
-          if (res) removePendingPinId(newPin.id);
-        })
-        .catch(console.warn);
+      const res = await dbService.createPinDetailed(newPin);
+      cloudSynced = res.success;
+      syncError = res.error;
+      if (res.success) {
+        removePendingPinId(newPin.id);
+        setPinSyncError(null);
+      } else if (res.error) {
+        setPinSyncError(res.error);
+      }
+      broadcastLiveEvent('pin_created', { pin: newPin });
     }
 
-    return newPin;
+    return {
+      ...newPin,
+      _cloudSynced: cloudSynced,
+      _syncError: syncError
+    };
   };
 
   const revokePin = async (pinId: string): Promise<boolean> => {
     if (isSupabaseConfigured) {
       const updated = await dbService.updatePinStatus(pinId, 'revoked');
       if (!updated) return false;
+      broadcastLiveEvent('pin_updated', { id: pinId, status: 'revoked' });
     }
 
-    setPins((prev) =>
-      prev.map((p) => (p.id === pinId ? { ...p, status: 'revoked' as const } : p))
+    const nextPins = pinsRef.current.map((p) =>
+      p.id === pinId ? { ...p, status: 'revoked' as const } : p
     );
+    pinsRef.current = nextPins;
+    setPins(nextPins);
+
+    if (activeUnlockedPinRef.current?.id === pinId) {
+      activeUnlockedPinRef.current = null;
+      setActiveUnlockedPin(null);
+    }
+    const revokedPin = nextPins.find((p) => p.id === pinId);
+    if (revokedPin) {
+      const revokedCode = revokedPin.code.toUpperCase();
+      const remainingCodes = unlockedPinCodesRef.current.filter((c) => c.toUpperCase() !== revokedCode);
+      unlockedPinCodesRef.current = remainingCodes;
+      setUnlockedPinCodes(remainingCodes);
+    }
     return true;
   };
 
@@ -1700,7 +2090,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!deleted) return false;
     deletedPinIdsRef.current.add(pinId);
     removePendingPinId(pinId);
-    setPins((prev) => prev.filter((p) => p.id !== pinId));
+    const targetPin = pinsRef.current.find((p) => p.id === pinId);
+    const nextPins = pinsRef.current.filter((p) => p.id !== pinId);
+    pinsRef.current = nextPins;
+    setPins(nextPins);
+    if (activeUnlockedPinRef.current?.id === pinId) {
+      activeUnlockedPinRef.current = null;
+      setActiveUnlockedPin(null);
+    }
+    if (targetPin) {
+      const deletedCode = targetPin.code.toUpperCase();
+      const remainingCodes = unlockedPinCodesRef.current.filter((c) => c.toUpperCase() !== deletedCode);
+      unlockedPinCodesRef.current = remainingCodes;
+      setUnlockedPinCodes(remainingCodes);
+    }
     return true;
   };
 
@@ -1861,6 +2264,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (isSupabaseConfigured) {
       const saved = await dbService.createIntervention(newVideo);
       if (saved) removePendingVideoId(newVideo.id);
+      broadcastLiveEvent('intervention_created', { video: newVideo });
     }
   };
 
@@ -1871,6 +2275,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     if (isSupabaseConfigured) {
       await dbService.updateIntervention(id, updates);
+      broadcastLiveEvent('intervention_updated', { id, updates });
     }
   };
 
@@ -2049,13 +2454,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         logout,
         interventions,
         unlockedVideoIds,
+        isVideoRestricted: isVideoRestrictedFn,
+        canAccessVideo,
         addIntervention,
         updateIntervention,
         deleteIntervention,
         pins,
         activeUnlockedPin,
+        unlockedPinCodes,
+        getUnlockedPinForVideo,
         verifyAndUnlockPin,
         generatePin,
+        pinSyncError,
         revokePin,
         deletePin,
         appointments,
@@ -2093,6 +2503,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         closeConfirmDialog,
         pinModalOpen,
         setPinModalOpen,
+        pinTargetVideo,
+        openPinModal,
         bookingModalOpen,
         setBookingModalOpen,
         authModalOpen,

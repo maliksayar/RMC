@@ -15,8 +15,9 @@ export const authService = {
       throw new Error('Supabase is not configured yet. Please add your credentials in .env.');
     }
 
+    const cleanEmail = email.trim().toLowerCase();
     const { data, error } = await supabase.auth.signUp({
-      email,
+      email: cleanEmail,
       password,
       options: {
         data: {
@@ -36,13 +37,47 @@ export const authService = {
       throw new Error('Supabase is not configured yet. Please add your credentials in .env.');
     }
 
+    const cleanEmail = email.trim().toLowerCase();
     const { data, error } = await supabase.auth.signInWithPassword({
-      email,
+      email: cleanEmail,
       password
     });
 
     if (error) throw error;
     return data;
+  },
+
+  async resendConfirmation(email: string) {
+    if (!isSupabaseConfigured) {
+      throw new Error('Supabase is not configured.');
+    }
+    const cleanEmail = email.trim().toLowerCase();
+    const { error } = await supabase.auth.resend({
+      type: 'signup',
+      email: cleanEmail
+    });
+    if (error) throw error;
+  },
+
+  async resetPassword(email: string) {
+    if (!isSupabaseConfigured) {
+      throw new Error('Supabase is not configured.');
+    }
+    const cleanEmail = email.trim().toLowerCase();
+    const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+      redirectTo: typeof window !== 'undefined' ? window.location.origin : undefined
+    });
+    if (error) throw error;
+  },
+
+  async updatePassword(newPassword: string) {
+    if (!isSupabaseConfigured) {
+      throw new Error('Supabase is not configured.');
+    }
+    const { error } = await supabase.auth.updateUser({
+      password: newPassword
+    });
+    if (error) throw error;
   },
 
   async signOut() {

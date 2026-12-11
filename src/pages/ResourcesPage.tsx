@@ -32,9 +32,10 @@ import { VideoSourceSelector } from '../components/VideoSourceSelector';
 export const ResourcesPage: React.FC = () => {
   const {
     interventions,
-    unlockedVideoIds,
     activeUnlockedPin,
-    setPinModalOpen,
+    openPinModal,
+    canAccessVideo,
+    isVideoRestricted,
     setActiveVideo,
     addIntervention,
     deleteIntervention,
@@ -48,11 +49,11 @@ export const ResourcesPage: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedArea, setSelectedArea] = useState<string>('All');
 
-  // Admin dynamic upload modal state
+  // Admin dynamic upload modal state (default clinical videos to PIN-protected)
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [modalTitle, setModalTitle] = useState('');
-  const [modalResourceKind, setModalResourceKind] = useState<ResourceKind>('educational');
-  const [modalIsRestricted, setModalIsRestricted] = useState(false);
+  const [modalResourceKind, setModalResourceKind] = useState<ResourceKind>('intervention');
+  const [modalIsRestricted, setModalIsRestricted] = useState(true);
   const [modalCategory, setModalCategory] = useState('Psychoeducation');
   const [modalDuration, setModalDuration] = useState('6 mins');
   const [modalVideoUrl, setModalVideoUrl] = useState('');
@@ -132,18 +133,7 @@ export const ResourcesPage: React.FC = () => {
     resetUploadModal();
   };
 
-  const isVideoUnlocked = (video: InterventionVideo) => {
-    // Educational videos are always publicly accessible (Category B)
-    if (video.resourceKind === 'educational') return true;
-    // If explicitly non-restricted, it's public (Category A public sample)
-    if (video.isRestricted === false) return true;
-    // Doctor / Admin / Psychologist role has master access
-    if (isAdmin || role === 'admin' || role === 'psychologist') return true;
-    // Check patient unlocked list or active PIN
-    if (unlockedVideoIds.includes(video.id)) return true;
-    if (activeUnlockedPin?.assignedVideoIds?.includes(video.id)) return true;
-    return false;
-  };
+  const isVideoUnlocked = (video: InterventionVideo) => canAccessVideo(video);
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-14 space-y-8 sm:space-y-12">
@@ -190,7 +180,7 @@ export const ResourcesPage: React.FC = () => {
               </p>
               <button
                 type="button"
-                onClick={() => setPinModalOpen(true)}
+                onClick={() => openPinModal(null)}
                 className="w-full bg-black text-white py-2 rounded text-xs font-semibold uppercase tracking-wider hover:bg-neutral-800 transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
               >
                 <KeyRound className="w-3.5 h-3.5" />
@@ -368,7 +358,7 @@ export const ResourcesPage: React.FC = () => {
 
                       {/* Access Badge */}
                       <div className="absolute top-2.5 right-2.5">
-                        {video.isRestricted ? (
+                        {isVideoRestricted(video) ? (
                           unlocked ? (
                             <span className="bg-emerald-600/90 text-white text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1 shadow-sm backdrop-blur-xs">
                               <Unlock className="w-2.5 h-2.5" />
@@ -505,7 +495,7 @@ export const ResourcesPage: React.FC = () => {
                         if (unlocked) {
                           setActiveVideo(video);
                         } else {
-                          setPinModalOpen(true);
+                          openPinModal(video);
                         }
                       }}
                       className={`flex-1 py-2.5 rounded text-xs font-semibold uppercase tracking-wider flex items-center justify-center gap-2 transition-all cursor-pointer ${
@@ -582,7 +572,10 @@ export const ResourcesPage: React.FC = () => {
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {educationalVideos.map((video) => (
+              {educationalVideos.map((video) => {
+                const eduUnlocked = canAccessVideo(video);
+                const eduRestricted = isVideoRestricted(video);
+                return (
               <div
                 key={video.id}
                 className="border border-neutral-200 bg-white rounded-xl overflow-hidden flex flex-col justify-between hover:border-neutral-400 transition-all group shadow-2xs"
@@ -593,15 +586,33 @@ export const ResourcesPage: React.FC = () => {
                     <img
                       src={video.thumbnailUrl}
                       alt={video.title}
-                      className="w-full h-full object-cover opacity-85 group-hover:scale-102 transition-transform duration-300"
+                      className={`w-full h-full object-cover transition-transform duration-300 ${
+                        eduUnlocked
+                          ? 'opacity-85 group-hover:scale-102'
+                          : 'opacity-45 grayscale group-hover:grayscale-0'
+                      }`}
                     />
 
-                    {/* Public Badge */}
+                    {/* Access / Public Badge */}
                     <div className="absolute top-2.5 right-2.5">
-                      <span className="bg-black/75 text-white text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1 shadow-sm backdrop-blur-xs">
-                        <Sparkles className="w-2.5 h-2.5 text-amber-300" />
-                        <span>Public Resource</span>
-                      </span>
+                      {eduRestricted ? (
+                        eduUnlocked ? (
+                          <span className="bg-emerald-600/90 text-white text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1 shadow-sm backdrop-blur-xs">
+                            <Unlock className="w-2.5 h-2.5" />
+                            <span>Prescription Unlocked</span>
+                          </span>
+                        ) : (
+                          <span className="bg-black/85 text-white text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1 shadow-sm backdrop-blur-xs">
+                            <Lock className="w-2.5 h-2.5" />
+                            <span>PIN Protected</span>
+                          </span>
+                        )
+                      ) : (
+                        <span className="bg-black/75 text-white text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1 shadow-sm backdrop-blur-xs">
+                          <Sparkles className="w-2.5 h-2.5 text-amber-300" />
+                          <span>Public Resource</span>
+                        </span>
+                      )}
                     </div>
 
                     {/* Duration */}
@@ -647,11 +658,30 @@ export const ResourcesPage: React.FC = () => {
                 <div className="p-5 pt-0 flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setActiveVideo(video)}
-                    className="flex-1 py-2.5 bg-neutral-900 text-white hover:bg-neutral-800 rounded text-xs font-semibold uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    onClick={() => {
+                      if (eduUnlocked) {
+                        setActiveVideo(video);
+                      } else {
+                        openPinModal(video);
+                      }
+                    }}
+                    className={`flex-1 py-2.5 rounded text-xs font-semibold uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                      eduUnlocked
+                        ? 'bg-neutral-900 text-white hover:bg-neutral-800'
+                        : 'border border-neutral-300 text-neutral-800 hover:border-black hover:bg-neutral-50'
+                    }`}
                   >
-                    <Play className="w-3.5 h-3.5" />
-                    <span>Watch Educational Video</span>
+                    {eduUnlocked ? (
+                      <>
+                        <Play className="w-3.5 h-3.5" />
+                        <span>Watch Educational Video</span>
+                      </>
+                    ) : (
+                      <>
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>Enter PIN to Unlock</span>
+                      </>
+                    )}
                   </button>
 
                   {(isAdmin || role === 'psychologist') && (
@@ -673,7 +703,8 @@ export const ResourcesPage: React.FC = () => {
                   )}
                 </div>
               </div>
-            ))}
+                );
+              })}
             </div>
           )}
         </section>

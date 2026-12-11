@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { isSupabaseConfigured } from '../lib/supabase';
+import { authService } from '../lib/authService';
 import { User, UserRole } from '../types';
 import { DEMO_USERS } from '../data/initialData';
 
@@ -44,18 +45,59 @@ export const AuthModal: React.FC = () => {
 
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<'email_not_confirmed' | 'invalid_credentials' | 'other' | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   useEffect(() => {
     setErrorMsg(null);
+    setErrorCode(null);
     setSuccessMsg(null);
   }, [authModalMode, authModalOpen]);
 
   if (!authModalOpen) return null;
 
+  const handleResendConfirmation = async () => {
+    if (!email.trim()) {
+      setErrorMsg('Please enter your email address first.');
+      return;
+    }
+    setLoading(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      await authService.resendConfirmation(email);
+      setSuccessMsg(`Verification email re-sent to ${email.trim().toLowerCase()}. Please check your inbox and spam folder.`);
+      setErrorCode(null);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Could not resend verification email. Please disable "Confirm email" in Supabase Auth settings.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    if (!email.trim()) {
+      setErrorMsg('Please enter your registered email address above, then click Forgot Password.');
+      return;
+    }
+    setLoading(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      await authService.resetPassword(email);
+      setSuccessMsg(`Password reset email sent to ${email.trim().toLowerCase()}. Check your inbox/spam.`);
+      setErrorCode(null);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Could not send password reset link.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setErrorCode(null);
     setSuccessMsg(null);
     setLoading(true);
 
@@ -87,6 +129,7 @@ export const AuthModal: React.FC = () => {
               return;
             }
             setErrorMsg(result.message || 'Failed to sign in. Please verify your credentials.');
+            setErrorCode(result.errorCode || 'other');
           } else {
             const role = result.role;
             const isDoctor = role === 'admin' || role === 'psychologist';
@@ -353,9 +396,46 @@ export const AuthModal: React.FC = () => {
 
               {/* Status messages */}
               {errorMsg && (
-                <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-lg flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{errorMsg}</span>
+                <div className="p-3 bg-red-50 border border-red-200 text-red-800 text-xs rounded-lg space-y-2">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                    <span>{errorMsg}</span>
+                  </div>
+                  {authModalMode === 'signin' && errorCode === 'email_not_confirmed' && (
+                    <div className="pt-1 flex flex-wrap gap-2 pl-6">
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={handleResendConfirmation}
+                        className="px-2.5 py-1 bg-red-700 hover:bg-red-800 text-white rounded text-[11px] font-semibold"
+                      >
+                        Resend Verification Email
+                      </button>
+                    </div>
+                  )}
+                  {authModalMode === 'signin' && errorCode === 'invalid_credentials' && (
+                    <div className="pt-1 flex flex-wrap gap-3 pl-6 text-[11px] font-semibold">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAuthModalMode('signup');
+                          setErrorMsg(null);
+                          setErrorCode(null);
+                        }}
+                        className="text-red-900 underline hover:text-black"
+                      >
+                        New Patient? Register Account →
+                      </button>
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={handleForgotPassword}
+                        className="text-neutral-700 underline hover:text-black"
+                      >
+                        Forgot Password?
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -439,9 +519,21 @@ export const AuthModal: React.FC = () => {
 
                 {/* Password */}
                 <div>
-                  <label className="block text-[11px] font-semibold uppercase text-neutral-700 mb-1">
-                    Password *
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-[11px] font-semibold uppercase text-neutral-700">
+                      Password *
+                    </label>
+                    {authModalMode === 'signin' && isSupabaseConfigured && (
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={handleForgotPassword}
+                        className="text-[10px] font-semibold text-neutral-500 hover:text-black underline"
+                      >
+                        Forgot password?
+                      </button>
+                    )}
+                  </div>
                   <div className="relative">
                     <Lock className="w-4 h-4 absolute left-3 top-3 text-neutral-400" />
                     <input

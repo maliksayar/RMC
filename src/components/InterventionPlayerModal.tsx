@@ -7,19 +7,34 @@ import {
   Volume2,
   VolumeX,
   ShieldCheck,
-  ExternalLink
+  ExternalLink,
+  Lock,
+  KeyRound
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { parseVideoSource, normalizeVideoUrl } from '../lib/videoUtils';
 
 export const InterventionPlayerModal: React.FC = () => {
-  const { activeVideo, setActiveVideo, activeUnlockedPin } = useApp();
+  const {
+    activeVideo,
+    setActiveVideo,
+    activeUnlockedPin,
+    canAccessVideo,
+    isVideoRestricted,
+    getUnlockedPinForVideo,
+    openPinModal
+  } = useApp();
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [progress, setProgress] = useState(25);
   const [isMuted, setIsMuted] = useState(false);
 
   if (!activeVideo) return null;
+
+  const hasAccess = canAccessVideo(activeVideo);
+  const videoLocked = !hasAccess;
+  const videoRestricted = isVideoRestricted(activeVideo);
+  const matchedPin = getUnlockedPinForVideo(activeVideo.id) || activeUnlockedPin;
 
   const parsedSource = parseVideoSource(activeVideo.videoUrl);
   const externalUrl = normalizeVideoUrl(activeVideo.videoUrl);
@@ -62,7 +77,33 @@ export const InterventionPlayerModal: React.FC = () => {
         {/* Modal Scrollable Body */}
         <div className="p-3.5 sm:p-6 overflow-y-auto space-y-5 sm:space-y-6">
           <div className="space-y-4">
-            {activeVideo.videoUrl && parsedSource.kind !== 'none' ? (
+            {videoLocked ? (
+              <div className="aspect-video bg-neutral-950 rounded-xl border border-neutral-800 p-6 flex flex-col items-center justify-center text-center space-y-4">
+                <div className="w-14 h-14 rounded-full bg-white/10 border border-white/20 flex items-center justify-center text-white">
+                  <Lock className="w-6 h-6" />
+                </div>
+                <div className="space-y-1 max-w-md">
+                  <h4 className="font-garamond text-2xl font-bold text-white">
+                    Doctor Access PIN Required
+                  </h4>
+                  <p className="text-xs text-neutral-300 leading-relaxed">
+                    This clinical video is PIN-protected. Enter the exact access PIN issued by your Psychologist for this video to watch it.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const lockedVideo = activeVideo;
+                    setActiveVideo(null);
+                    openPinModal(lockedVideo);
+                  }}
+                  className="bg-white text-black px-5 py-2.5 rounded-lg text-xs font-bold uppercase tracking-wider hover:bg-neutral-200 transition-colors inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <KeyRound className="w-4 h-4" />
+                  <span>Enter PIN to Unlock Video</span>
+                </button>
+              </div>
+            ) : activeVideo.videoUrl && parsedSource.kind !== 'none' ? (
               <div className="space-y-3">
                 <div className="relative aspect-video bg-black rounded-xl overflow-hidden shadow-2xl border border-neutral-800">
                   {parsedSource.kind === 'iframe' ? (
@@ -92,7 +133,7 @@ export const InterventionPlayerModal: React.FC = () => {
                   </div>
                   <div className="flex items-center gap-3">
                     <span>
-                      Access: {activeVideo.isRestricted === false ? 'Public Practice' : activeUnlockedPin?.code || 'Prescribed Session'}
+                      Access: {!videoRestricted ? 'Public Practice' : matchedPin?.code || 'Prescribed Session'}
                     </span>
                     {externalUrl && !externalUrl.startsWith('blob:') && (
                       <a
@@ -124,7 +165,7 @@ export const InterventionPlayerModal: React.FC = () => {
                     <span>Cloudinary Video Stream · Prescribed Guidance</span>
                   </div>
                   <span className="font-mono text-neutral-400">
-                    PIN: {activeUnlockedPin ? activeUnlockedPin.code : 'RMC-AUTH'}
+                    PIN: {matchedPin ? matchedPin.code : 'RMC-AUTH'}
                   </span>
                 </div>
 

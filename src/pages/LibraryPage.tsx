@@ -19,12 +19,11 @@ import { InterventionVideo, TreatmentArea } from '../types';
 export const LibraryPage: React.FC = () => {
   const {
     interventions,
-    unlockedVideoIds,
     activeUnlockedPin,
-    setPinModalOpen,
-    setActiveVideo,
-    isAdmin,
-    role
+    openPinModal,
+    canAccessVideo,
+    isVideoRestricted,
+    setActiveVideo
   } = useApp();
 
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
@@ -97,7 +96,7 @@ export const LibraryPage: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() => setPinModalOpen(true)}
+                onClick={() => openPinModal(null)}
                 className="w-full mt-1 border border-neutral-300 hover:border-black py-1.5 rounded text-xs font-semibold text-neutral-800 transition-colors"
               >
                 Switch or Enter Another PIN
@@ -114,7 +113,7 @@ export const LibraryPage: React.FC = () => {
               </p>
               <button
                 type="button"
-                onClick={() => setPinModalOpen(true)}
+                onClick={() => openPinModal(null)}
                 className="w-full bg-black text-white py-2 rounded text-xs font-semibold uppercase tracking-wider hover:bg-neutral-800 transition-colors shadow-xs"
               >
                 Enter Access PIN
@@ -207,14 +206,8 @@ export const LibraryPage: React.FC = () => {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {filteredVideos.map((video, index) => {
-            const isPublic = video.isRestricted === false;
-            const isUnlocked =
-              isPublic ||
-              isAdmin ||
-              role === 'admin' ||
-              role === 'psychologist' ||
-              unlockedVideoIds.includes(video.id) ||
-              Boolean(activeUnlockedPin?.assignedVideoIds?.includes(video.id));
+            const isPublic = !isVideoRestricted(video);
+            const isUnlocked = canAccessVideo(video);
 
           return (
             <div
@@ -304,7 +297,7 @@ export const LibraryPage: React.FC = () => {
                     if (isUnlocked) {
                       setActiveVideo(video);
                     } else {
-                      setPinModalOpen(true);
+                      openPinModal(video);
                     }
                   }}
                   className={`w-full py-2.5 rounded text-xs font-semibold uppercase tracking-wider flex items-center justify-center gap-2 transition-all cursor-pointer ${
@@ -359,7 +352,7 @@ export const LibraryPage: React.FC = () => {
             </thead>
             <tbody className="divide-y divide-neutral-200">
               {interventions.map((item) => {
-                const isItemUnlocked = unlockedVideoIds.includes(item.id);
+                const isItemUnlocked = canAccessVideo(item);
                 return (
                   <tr key={item.id} className="hover:bg-neutral-50 transition-colors">
                     <td className="py-3 px-3 font-semibold text-neutral-950 font-garamond text-sm">

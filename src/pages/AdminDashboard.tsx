@@ -165,8 +165,62 @@ END $$;
 CREATE POLICY "Notifications are viewable by everyone" ON public.notifications FOR SELECT USING (true);
 CREATE POLICY "Allow managing notifications" ON public.notifications FOR ALL USING (true) WITH CHECK (true);
 
+CREATE TABLE IF NOT EXISTS public.access_pins (
+  id TEXT PRIMARY KEY,
+  code TEXT UNIQUE NOT NULL,
+  patient_id TEXT,
+  patient_name TEXT NOT NULL,
+  assigned_video_ids TEXT[] DEFAULT '{}',
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  issued_by TEXT,
+  notes TEXT
+);
+
+ALTER TABLE public.access_pins ADD COLUMN IF NOT EXISTS assigned_video_ids TEXT[] DEFAULT '{}';
+ALTER TABLE public.access_pins ADD COLUMN IF NOT EXISTS issued_by TEXT;
+ALTER TABLE public.access_pins ADD COLUMN IF NOT EXISTS notes TEXT;
+ALTER TABLE public.access_pins ENABLE ROW LEVEL SECURITY;
+
+DO $$
+DECLARE p RECORD;
+BEGIN
+  FOR p IN (SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'access_pins') LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.access_pins', p.policyname);
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE r RECORD;
+BEGIN
+  FOR r IN (SELECT conname FROM pg_constraint WHERE conrelid = 'public.access_pins'::regclass AND contype = 'f') LOOP
+    EXECUTE format('ALTER TABLE public.access_pins DROP CONSTRAINT IF EXISTS %I', r.conname);
+  END LOOP;
+  ALTER TABLE public.access_pins ALTER COLUMN patient_id TYPE TEXT USING patient_id::text;
+  ALTER TABLE public.access_pins ALTER COLUMN patient_id DROP NOT NULL;
+EXCEPTION WHEN OTHERS THEN NULL;
+END $$;
+
+CREATE POLICY "Access pins are viewable by anyone" ON public.access_pins FOR SELECT USING (true);
+CREATE POLICY "Psychologist or authenticated users can manage pins" ON public.access_pins FOR ALL USING (true) WITH CHECK (true);
+
+ALTER TABLE public.interventions ADD COLUMN IF NOT EXISTS is_restricted BOOLEAN DEFAULT true;
+ALTER TABLE public.interventions ENABLE ROW LEVEL SECURITY;
+DO $$
+DECLARE p RECORD;
+BEGIN
+  FOR p IN (SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'interventions') LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.interventions', p.policyname);
+  END LOOP;
+END $$;
+CREATE POLICY "Interventions are viewable by everyone" ON public.interventions FOR SELECT USING (true);
+CREATE POLICY "Allow managing interventions" ON public.interventions FOR ALL USING (true) WITH CHECK (true);
+
 ALTER TABLE public.appointments REPLICA IDENTITY FULL;
 ALTER TABLE public.notifications REPLICA IDENTITY FULL;
+ALTER TABLE public.access_pins REPLICA IDENTITY FULL;
+ALTER TABLE public.interventions REPLICA IDENTITY FULL;
 
 DO $$
 DECLARE
@@ -175,7 +229,7 @@ DECLARE
 BEGIN
   SELECT puballtables INTO is_all FROM pg_publication WHERE pubname = 'supabase_realtime';
   IF FOUND AND NOT is_all THEN
-    FOREACH tbl IN ARRAY ARRAY['appointments', 'notifications'] LOOP
+    FOREACH tbl IN ARRAY ARRAY['appointments', 'notifications', 'access_pins', 'interventions', 'articles', 'moments'] LOOP
       IF NOT EXISTS (
         SELECT 1 FROM pg_publication_tables
         WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = tbl
@@ -206,9 +260,11 @@ export const AdminDashboard: React.FC = () => {
     realtimeStatus,
     pins,
     generatePin,
+    pinSyncError,
     revokePin,
     deletePin,
     interventions,
+    isVideoRestricted,
     addIntervention,
     deleteIntervention,
     updateIntervention,
@@ -323,14 +379,18 @@ export const AdminDashboard: React.FC = () => {
     }
   }, [activeTab]);
 
-  // PIN Generation state
+  // PIN Generation state (Strict Single-PIN · Single-Video · Single-Patient)
   const [pinTargetPatientId, setPinTargetPatientId] = useState('');
   const [newPatientName, setNewPatientName] = useState('');
   const [pinPatientPhone, setPinPatientPhone] = useState('');
-  const [selectedVideos, setSelectedVideos] = useState<string[]>([]);
+  const [selectedVideoId, setSelectedVideoId] = useState<string>('');
   const [expiryDays, setExpiryDays] = useState(30);
   const [pinNotes, setPinNotes] = useState('');
-  const [generatedPinNotice, setGeneratedPinNotice] = useState<(AccessPin & { patientPhone?: string }) | null>(null);
+  const [isGeneratingPin, setIsGeneratingPin] = useState(false);
+  const [pinFormError, setPinFormError] = useState('');
+  const [generatedPinNotice, setGeneratedPinNotice] = useState<
+    (AccessPin & { patientPhone?: string; videoTitle?: string; _cloudSynced?: boolean; _syncError?: string }) | null
+  >(null);
   const [copiedPin, setCopiedPin] = useState(false);
 
   // New Video State
@@ -392,44 +452,65 @@ export const AdminDashboard: React.FC = () => {
   const [broadcastSent, setBroadcastSent] = useState(false);
   const [lastBroadcast, setLastBroadcast] = useState<{ title: string; message: string } | null>(null);
 
-  // Handlers
-  const handleCreatePin = (e: React.FormEvent) => {
+  // Handlers (Single PIN -> Single Video -> Single Patient)
+  const handleCreatePin = async (e: React.FormEvent) => {
     e.preventDefault();
+    setPinFormError('');
     if (!newPatientName.trim()) {
-      alert('Please enter patient name.');
+      setPinFormError('Please select a patient or enter the individual patient full name.');
       return;
     }
-    if (selectedVideos.length === 0) {
-      alert('Please assign at least one intervention session.');
+    if (!selectedVideoId) {
+      setPinFormError('Please select 1 individual video for this PIN.');
       return;
     }
 
-    const created = generatePin(
-      newPatientName,
-      selectedVideos,
-      expiryDays,
-      pinNotes,
-      pinTargetPatientId || undefined
-    );
-    setGeneratedPinNotice({ ...created, patientPhone: pinPatientPhone.trim() || undefined });
-    setPinTargetPatientId('');
-    setNewPatientName('');
-    setPinPatientPhone('');
-    setPinNotes('');
+    const selectedVideoObj = interventions.find((v) => v.id === selectedVideoId);
+    if (!selectedVideoObj) {
+      setPinFormError('Selected video was not found. Please pick a video again.');
+      return;
+    }
+
+    // Automatically match known account/appointment by phone tail if manual name entered with phone
+    let resolvedTargetId = pinTargetPatientId || undefined;
+    if (!resolvedTargetId && pinPatientPhone.trim()) {
+      const phoneTail = pinPatientPhone.replace(/\D/g, '').slice(-10);
+      if (phoneTail.length >= 10) {
+        const matched = patientRecipientOptions.find(
+          (p) => p.phone?.replace(/\D/g, '').slice(-10) === phoneTail
+        );
+        if (matched) resolvedTargetId = matched.id;
+      }
+    }
+
+    setIsGeneratingPin(true);
+    try {
+      const created = await generatePin(
+        newPatientName.trim(),
+        [selectedVideoId],
+        expiryDays,
+        pinNotes,
+        resolvedTargetId
+      );
+      setGeneratedPinNotice({
+        ...created,
+        patientPhone: pinPatientPhone.trim() || undefined,
+        videoTitle: selectedVideoObj.title
+      });
+      setPinTargetPatientId('');
+      setNewPatientName('');
+      setPinPatientPhone('');
+      setSelectedVideoId('');
+      setPinNotes('');
+    } finally {
+      setIsGeneratingPin(false);
+    }
   };
 
   const handleCopyPin = (code: string) => {
     navigator.clipboard.writeText(code);
     setCopiedPin(true);
     setTimeout(() => setCopiedPin(false), 2000);
-  };
-
-  const toggleVideoSelection = (id: string) => {
-    if (selectedVideos.includes(id)) {
-      setSelectedVideos(selectedVideos.filter((v) => v !== id));
-    } else {
-      setSelectedVideos([...selectedVideos, id]);
-    }
   };
 
   const resetVideoForm = () => {
@@ -773,13 +854,13 @@ export const AdminDashboard: React.FC = () => {
       </div>
 
       {/* Diagnostic Warning Banner (only visible if Supabase rejects read/write or bookings await cloud push) */}
-      {(appointmentSyncError || notificationSyncError || pendingSyncCount > 0) && (
+      {(appointmentSyncError || notificationSyncError || pinSyncError || pendingSyncCount > 0) && (
         <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
           <div className="flex items-start gap-2.5 min-w-0">
             <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
             <div className="space-y-0.5 min-w-0">
               <div className="font-bold">
-                {appointmentSyncError || notificationSyncError
+                {appointmentSyncError || notificationSyncError || pinSyncError
                   ? 'Supabase Database Sync Issue Detected'
                   : `${pendingSyncCount} local appointment(s) pending cloud push`}
               </div>
@@ -793,8 +874,13 @@ export const AdminDashboard: React.FC = () => {
                   Notifications: {notificationSyncError}
                 </p>
               )}
+              {pinSyncError && (
+                <p className="text-[11px] font-mono text-amber-900 wrap-break-word">
+                  Prescription PINs: {pinSyncError}
+                </p>
+              )}
               <p className="text-[11px] text-amber-800">
-                If appointments or website notifications from other devices are blocked by old database rules, copy and run the updated SQL in your Supabase SQL Editor.
+                If appointments, PINs, or notifications from other devices are blocked by old database rules, copy and run the updated SQL in your Supabase SQL Editor.
               </p>
             </div>
           </div>
@@ -1332,16 +1418,23 @@ export const AdminDashboard: React.FC = () => {
             <div>
               <h2 className="font-serif text-xl font-bold text-neutral-900 flex items-center gap-2">
                 <KeyRound className="w-5 h-5 text-neutral-800" />
-                <span>Issue Prescription PIN</span>
+                <span>Issue Single-Video Patient PIN</span>
               </h2>
               <p className="text-xs text-neutral-500 mt-1">
-                Prescribe clinical exercises to a patient. The patient will unlock these sessions on their device using the generated code.
+                Single PIN · Single Video · Single Patient. Every generated PIN strictly unlocks 1 chosen video for 1 individual patient only.
               </p>
             </div>
 
+            {pinFormError && (
+              <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 text-red-600" />
+                <span>{pinFormError}</span>
+              </div>
+            )}
+
             {generatedPinNotice && (
               <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl space-y-2 animate-in fade-in">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-[10px] font-mono uppercase font-bold text-emerald-800">
                     PIN Successfully Issued!
                   </span>
@@ -1357,16 +1450,36 @@ export const AdminDashboard: React.FC = () => {
                 <div className="text-2xl font-mono font-bold text-neutral-950 tracking-wider">
                   {generatedPinNotice.code}
                 </div>
-                <p className="text-xs text-emerald-900">
-                  Assigned to: <strong>{generatedPinNotice.patientName}</strong> ({generatedPinNotice.assignedVideoIds.length} clinical sessions).
-                </p>
+                <div className="text-xs text-emerald-950 space-y-0.5">
+                  <p>
+                    Patient: <strong>{generatedPinNotice.patientName}</strong>
+                  </p>
+                  <p>
+                    Video Unlocked: <strong>{generatedPinNotice.videoTitle || '1 Prescribed Video'}</strong>
+                  </p>
+                </div>
+                {generatedPinNotice._syncError && (
+                  <div className="p-2 bg-amber-100 border border-amber-300 rounded text-[11px] text-amber-950 space-y-1">
+                    <p className="font-semibold">
+                      Cloud DB Sync Failed: {generatedPinNotice._syncError}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleCopyRepairSql}
+                      className="underline font-bold"
+                    >
+                      Copy Updated Repair SQL (Fix access_pins table in Supabase)
+                    </button>
+                  </div>
+                )}
                 <div className="pt-1">
                   <a
                     href={buildDoctorPinWhatsAppUrl({
                       patientName: generatedPinNotice.patientName,
                       code: generatedPinNotice.code,
                       expiryDays,
-                      videoCount: generatedPinNotice.assignedVideoIds.length,
+                      videoCount: 1,
+                      videoTitle: generatedPinNotice.videoTitle,
                       patientPhone: generatedPinNotice.patientPhone
                     })}
                     target="_blank"
@@ -1388,13 +1501,14 @@ export const AdminDashboard: React.FC = () => {
               {patientRecipientOptions.length > 0 && (
                 <div>
                   <label className="block text-xs font-bold uppercase text-neutral-700 mb-1">
-                    Link to Patient Account (Optional · Private Notification)
+                    1. Select Individual Patient (1 Patient per PIN)
                   </label>
                   <select
                     value={pinTargetPatientId}
                     onChange={(e) => {
                       const val = e.target.value;
                       setPinTargetPatientId(val);
+                      setPinFormError('');
                       const matched = patientRecipientOptions.find((p) => p.id === val);
                       if (matched) {
                         setNewPatientName(matched.name);
@@ -1403,7 +1517,7 @@ export const AdminDashboard: React.FC = () => {
                     }}
                     className="w-full px-3 py-2 border border-neutral-300 rounded-lg text-xs focus:outline-hidden focus:border-black bg-white"
                   >
-                    <option value="">Manual entry only (share code privately offline / WhatsApp)</option>
+                    <option value="">Walk-in / Enter individual patient below</option>
                     {patientRecipientOptions.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name} ({p.subtitle})
@@ -1421,7 +1535,10 @@ export const AdminDashboard: React.FC = () => {
                   type="text"
                   required
                   value={newPatientName}
-                  onChange={(e) => setNewPatientName(e.target.value)}
+                  onChange={(e) => {
+                    setNewPatientName(e.target.value);
+                    setPinFormError('');
+                  }}
                   placeholder="e.g. Farooq Ahmad"
                   className="w-full px-3 py-2 border border-neutral-300 rounded-lg text-xs focus:outline-hidden focus:border-black"
                 />
@@ -1473,24 +1590,14 @@ export const AdminDashboard: React.FC = () => {
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <label className="text-xs font-bold uppercase text-neutral-700">
-                    Assign Therapeutic Interventions ({selectedVideos.length} Selected)
+                    2. Select 1 Individual Video * (Single Video per PIN)
                   </label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (selectedVideos.length === interventions.length) {
-                        setSelectedVideos([]);
-                      } else {
-                        setSelectedVideos(interventions.map((v) => v.id));
-                      }
-                    }}
-                    className="text-[10px] font-bold text-neutral-600 underline"
-                  >
-                    {selectedVideos.length === interventions.length ? 'Deselect All' : 'Select All'}
-                  </button>
+                  <span className="text-[10px] font-mono text-neutral-500">
+                    {selectedVideoId ? '1 Video Selected' : 'None Selected'}
+                  </span>
                 </div>
 
-                <div className="space-y-1.5 max-h-52 overflow-y-auto border border-neutral-200 rounded-lg p-2.5">
+                <div className="space-y-1.5 max-h-56 overflow-y-auto border border-neutral-200 rounded-lg p-2.5">
                   {interventions.length === 0 ? (
                     <div className="p-4 text-center text-xs text-neutral-500 bg-neutral-50 rounded-lg">
                       <p>No videos uploaded to practice library yet.</p>
@@ -1504,38 +1611,87 @@ export const AdminDashboard: React.FC = () => {
                     </div>
                   ) : (
                     interventions.map((video) => {
-                      const isSelected = selectedVideos.includes(video.id);
+                      const isSelected = selectedVideoId === video.id;
+                      const restricted = isVideoRestricted(video);
                       return (
                         <div
                           key={video.id}
-                          onClick={() => toggleVideoSelection(video.id)}
-                          className={`p-2 rounded text-xs flex items-center justify-between cursor-pointer transition-colors ${isSelected
+                          onClick={() => {
+                            setSelectedVideoId(video.id);
+                            setPinFormError('');
+                          }}
+                          className={`p-2.5 rounded-lg text-xs flex items-center justify-between gap-2 cursor-pointer transition-colors ${isSelected
                             ? 'bg-neutral-900 text-white font-medium'
                             : 'bg-neutral-50 hover:bg-neutral-100 text-neutral-800'
                             }`}
                         >
-                          <div className="truncate pr-2">
-                            <span className="block truncate">{video.title}</span>
+                          <div className="min-w-0 pr-2 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="block truncate font-semibold">{video.title}</span>
+                              {restricted ? (
+                                <span
+                                  className={`text-[9px] font-mono uppercase px-1.5 py-0.2 rounded shrink-0 ${
+                                    isSelected ? 'bg-white/20 text-white' : 'bg-neutral-200 text-neutral-800'
+                                  }`}
+                                >
+                                  PIN Locked
+                                </span>
+                              ) : (
+                                <span
+                                  className={`text-[9px] font-mono uppercase px-1.5 py-0.2 rounded shrink-0 ${
+                                    isSelected ? 'bg-amber-400/20 text-amber-200' : 'bg-amber-100 text-amber-800'
+                                  }`}
+                                >
+                                  Public
+                                </span>
+                              )}
+                            </div>
                             <span className="text-[10px] opacity-75">{video.duration} · {video.category}</span>
                           </div>
                           <input
-                            type="checkbox"
+                            type="radio"
+                            name="singlePinVideo"
                             checked={isSelected}
-                            onChange={() => { }}
-                            className="rounded text-black shrink-0"
+                            onChange={() => setSelectedVideoId(video.id)}
+                            className="text-black shrink-0"
                           />
                         </div>
                       );
                     })
                   )}
                 </div>
+
+                {selectedVideoId && (() => {
+                  const chosen = interventions.find((v) => v.id === selectedVideoId);
+                  if (!chosen || isVideoRestricted(chosen)) return null;
+                  return (
+                    <div className="mt-2 p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-900 flex items-center justify-between gap-2">
+                      <span>This video is currently Public. Require a PIN so patients must enter this PIN to watch it:</span>
+                      <button
+                        type="button"
+                        onClick={() => updateIntervention(chosen.id, { isRestricted: true })}
+                        className="px-2.5 py-1 bg-amber-900 text-white rounded font-semibold shrink-0 hover:bg-black"
+                      >
+                        Lock with PIN
+                      </button>
+                    </div>
+                  );
+                })()}
               </div>
 
               <button
                 type="submit"
-                className="w-full py-2.5 bg-neutral-950 text-white text-xs font-semibold uppercase tracking-wider rounded-lg hover:bg-neutral-800 shadow-xs"
+                disabled={isGeneratingPin}
+                className="w-full py-2.5 bg-neutral-950 text-white text-xs font-semibold uppercase tracking-wider rounded-lg hover:bg-neutral-800 disabled:opacity-60 shadow-xs flex items-center justify-center gap-1.5"
               >
-                Generate & Issue PIN
+                {isGeneratingPin ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Saving Single-Video PIN...</span>
+                  </>
+                ) : (
+                  <span>Generate Single-Video PIN</span>
+                )}
               </button>
             </form>
           </div>
@@ -1581,8 +1737,24 @@ export const AdminDashboard: React.FC = () => {
                     </div>
 
                     <p className="text-[11px] text-neutral-500">
-                      Unlocks {pin.assignedVideoIds.length} sessions · Expires: {new Date(pin.expiresAt).toLocaleDateString()}
+                      Unlocks {pin.assignedVideoIds.length} session(s) · Expires: {new Date(pin.expiresAt).toLocaleDateString()}
                     </p>
+
+                    {pin.assignedVideoIds.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {pin.assignedVideoIds.map((vid) => {
+                          const vObj = interventions.find((item) => item.id === vid);
+                          return (
+                            <span
+                              key={vid}
+                              className="text-[10px] px-2 py-0.5 rounded bg-neutral-100 border border-neutral-200 text-neutral-700 font-medium"
+                            >
+                              {vObj?.title || vid}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
 
                     {pin.notes && (
                       <p className="text-[10px] text-neutral-400 italic">
@@ -1816,7 +1988,37 @@ export const AdminDashboard: React.FC = () => {
                     <span className="text-[10px] text-neutral-400 font-mono truncate max-w-[140px] sm:max-w-[180px]">
                       ID: {video.id}
                     </span>
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      {isVideoRestricted(video) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedVideoId(video.id);
+                            setActiveTab('pins');
+                          }}
+                          className={`text-[11px] font-semibold px-2 py-0.5 rounded border transition-colors ${
+                            pins.some(
+                              (p) =>
+                                p.status === 'active' &&
+                                new Date(p.expiresAt).getTime() > Date.now() &&
+                                p.assignedVideoIds.includes(video.id)
+                            )
+                              ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                              : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                          }`}
+                          title="Issue or assign a PIN for this specific video"
+                        >
+                          {(() => {
+                            const activeCount = pins.filter(
+                              (p) =>
+                                p.status === 'active' &&
+                                new Date(p.expiresAt).getTime() > Date.now() &&
+                                p.assignedVideoIds.includes(video.id)
+                            ).length;
+                            return activeCount > 0 ? `${activeCount} Active PIN(s)` : '+ Issue PIN';
+                          })()}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {

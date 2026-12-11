@@ -138,6 +138,26 @@ CREATE TABLE IF NOT EXISTS public.access_pins (
   notes TEXT
 );
 
+-- Safe idempotent column upgrade for legacy UUID patient_id on access_pins
+ALTER TABLE public.access_pins ADD COLUMN IF NOT EXISTS assigned_video_ids TEXT[] DEFAULT '{}';
+ALTER TABLE public.access_pins ADD COLUMN IF NOT EXISTS issued_by TEXT;
+ALTER TABLE public.access_pins ADD COLUMN IF NOT EXISTS notes TEXT;
+DO $$
+DECLARE r RECORD;
+BEGIN
+  FOR r IN (
+    SELECT conname
+    FROM pg_constraint
+    WHERE conrelid = 'public.access_pins'::regclass AND contype = 'f'
+  ) LOOP
+    EXECUTE format('ALTER TABLE public.access_pins DROP CONSTRAINT IF EXISTS %I', r.conname);
+  END LOOP;
+  ALTER TABLE public.access_pins ALTER COLUMN patient_id TYPE TEXT USING patient_id::text;
+EXCEPTION WHEN OTHERS THEN
+  NULL;
+END $$;
+ALTER TABLE public.access_pins ALTER COLUMN patient_id DROP NOT NULL;
+
 ALTER TABLE public.access_pins ENABLE ROW LEVEL SECURITY;
 
 DO $$

@@ -156,6 +156,7 @@ export function buildDoctorPinWhatsAppUrl(params: {
   code: string;
   expiryDays: number;
   videoCount: number;
+  videoTitle?: string;
   patientPhone?: string;
 }): string {
   const digits = normalizeWhatsAppPhone(params.patientPhone);
@@ -163,12 +164,14 @@ export function buildDoctorPinWhatsAppUrl(params: {
     `Hello ${params.patientName},`,
     `This is *${CLINIC_DOCTOR_NAME}* from *Reality Mind Clinic*.`,
     '',
-    `Your clinical Prescription Access PIN has been issued:`,
+    `Your private Prescription Access PIN has been issued:`,
     `• PIN Code: *${params.code}*`,
-    `• Prescribed Interventions: ${params.videoCount} session(s)`,
+    params.videoTitle
+      ? `• Assigned Video: *${params.videoTitle}*`
+      : `• Prescribed Interventions: ${params.videoCount} session(s)`,
     `• Valid For: ${params.expiryDays} days`,
     '',
-    `Open your Patient Portal -> "Redeem Doctor PIN" and enter ${params.code} to unlock your videos.`
+    `Open Resources / Patient Portal -> "Enter Access PIN" and enter ${params.code} to unlock your video.`
   ];
   return buildWhatsAppUrl(digits, lines.join('\n'));
 }

@@ -271,15 +271,44 @@ export const dbService = {
     }
   },
 
-  async createPin(pin: AccessPin): Promise<boolean> {
-    if (!isSupabaseConfigured) return false;
+  async getPinByCode(code: string): Promise<AccessPin | null> {
+    if (!isSupabaseConfigured || !code.trim()) return null;
     try {
-      const { error } = await supabase.from('access_pins').insert({
+      const { data, error } = await supabase
+        .from('access_pins')
+        .select('*')
+        .ilike('code', code.trim())
+        .maybeSingle();
+
+      if (error || !data) return null;
+
+      return {
+        id: data.id,
+        code: data.code,
+        patientId: data.patient_id,
+        patientName: data.patient_name,
+        assignedVideoIds: data.assigned_video_ids || [],
+        createdAt: data.created_at,
+        expiresAt: data.expires_at,
+        status: data.status,
+        issuedBy: data.issued_by,
+        notes: data.notes
+      };
+    } catch (e) {
+      console.warn('Supabase getPinByCode error:', e);
+      return null;
+    }
+  },
+
+  async createPinDetailed(pin: AccessPin): Promise<{ success: boolean; error?: string }> {
+    if (!isSupabaseConfigured) return { success: false, error: 'Supabase not configured' };
+    try {
+      const { error } = await supabase.from('access_pins').upsert({
         id: pin.id,
         code: pin.code,
         patient_id: pin.patientId,
         patient_name: pin.patientName,
-        assigned_video_ids: pin.assignedVideoIds,
+        assigned_video_ids: pin.assignedVideoIds.slice(0, 1),
         created_at: pin.createdAt,
         expires_at: pin.expiresAt,
         status: pin.status,
@@ -287,11 +316,22 @@ export const dbService = {
         notes: pin.notes
       });
 
-      return !error;
-    } catch (e) {
+      if (error) {
+        const msg = `${error.code ? `[${error.code}] ` : ''}${error.message}`;
+        console.error('Supabase createPin error:', error);
+        return { success: false, error: msg };
+      }
+
+      return { success: true };
+    } catch (e: any) {
       console.warn('Supabase createPin error:', e);
-      return false;
+      return { success: false, error: e?.message || 'Unknown error' };
     }
+  },
+
+  async createPin(pin: AccessPin): Promise<boolean> {
+    const res = await this.createPinDetailed(pin);
+    return res.success;
   },
 
   async updatePinStatus(id: string, status: 'active' | 'expired' | 'revoked'): Promise<boolean> {
@@ -335,7 +375,10 @@ export const dbService = {
         id: item.id,
         title: item.title,
         resourceKind: item.resource_kind || 'intervention',
-        isRestricted: item.is_restricted !== undefined ? item.is_restricted : false,
+        isRestricted:
+          item.is_restricted !== null && item.is_restricted !== undefined
+            ? Boolean(item.is_restricted)
+            : item.resource_kind !== 'educational',
         typicallyAssignedFor: item.typically_assigned_for,
         treatmentArea: item.treatment_area,
         category: item.category || 'Clinical Guidance',
@@ -369,7 +412,10 @@ export const dbService = {
         id: video.id,
         title: video.title,
         resource_kind: video.resourceKind || 'intervention',
-        is_restricted: video.isRestricted !== undefined ? Boolean(video.isRestricted) : false,
+        is_restricted:
+          video.isRestricted !== undefined
+            ? Boolean(video.isRestricted)
+            : video.resourceKind !== 'educational',
         typically_assigned_for: video.typicallyAssignedFor,
         treatment_area: video.treatmentArea,
         category: video.category || 'Clinical Guidance',
