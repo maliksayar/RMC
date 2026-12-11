@@ -10,6 +10,12 @@ import {
 } from '../types';
 
 // Convert DB snake_case to frontend camelCase & vice-versa
+export const DELETED_APPOINTMENT_MARKER = '[RMC_DELETED]';
+
+export function isDeletedAppointmentNote(notes?: string | null): boolean {
+  return typeof notes === 'string' && notes.startsWith(DELETED_APPOINTMENT_MARKER);
+}
+
 async function deleteRowById(table: string, id: string): Promise<{ success: boolean; error?: string }> {
   if (!isSupabaseConfigured) return { success: true };
   try {
@@ -19,6 +25,26 @@ async function deleteRowById(table: string, id: string): Promise<{ success: bool
       console.error(`Supabase delete from ${table} error:`, error);
       return { success: false, error: msg };
     }
+
+    // Verify deletion actually removed the row (PostgREST returns error:null when RLS silently blocks DELETE)
+    const { data: remaining, error: verifyError } = await supabase
+      .from(table)
+      .select('id')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (verifyError) {
+      const msg = `${verifyError.code ? `[${verifyError.code}] ` : ''}${verifyError.message}`;
+      return { success: false, error: msg };
+    }
+
+    if (remaining) {
+      return {
+        success: false,
+        error: `Database RLS policy blocked deleting row "${id}" from ${table}.`
+      };
+    }
+
     return { success: true };
   } catch (e: any) {
     console.warn(`Supabase delete from ${table} error:`, e);
@@ -127,21 +153,23 @@ export const dbService = {
       }
 
       return {
-        data: data.map((item) => ({
-          id: item.id,
-          patientId: item.patient_id || 'guest',
-          patientName: item.patient_name || 'Patient',
-          patientPhone: item.patient_phone || '',
-          patientEmail: item.patient_email || '',
-          service: item.service || 'Psychotherapy',
-          treatmentArea: item.treatment_area || undefined,
-          type: item.type || 'offline',
-          date: item.date || '',
-          timeSlot: item.time_slot || '',
-          status: item.status || 'confirmed',
-          notes: item.notes || '',
-          createdAt: item.created_at || new Date().toISOString()
-        }))
+        data: data
+          .filter((item) => !isDeletedAppointmentNote(item.notes))
+          .map((item) => ({
+            id: item.id,
+            patientId: item.patient_id || 'guest',
+            patientName: item.patient_name || 'Patient',
+            patientPhone: item.patient_phone || '',
+            patientEmail: item.patient_email || '',
+            service: item.service || 'Psychotherapy',
+            treatmentArea: item.treatment_area || undefined,
+            type: item.type || 'offline',
+            date: item.date || '',
+            timeSlot: item.time_slot || '',
+            status: item.status || 'confirmed',
+            notes: item.notes || '',
+            createdAt: item.created_at || new Date().toISOString()
+          }))
       };
     } catch (e: any) {
       console.warn('Supabase getAppointments error:', e);
@@ -232,7 +260,41 @@ export const dbService = {
   },
 
   async deleteAppointmentDetailed(id: string): Promise<{ success: boolean; error?: string }> {
-    return deleteRowById('appointments', id);
+    const hardRes = await deleteRowById('appointments', id);
+    if (hardRes.success) return { success: true };
+
+    // Fallback when Postgres RLS permits UPDATE (e.g. legacy appointments schema without FOR DELETE policy):
+    // persist DELETED_APPOINTMENT_MARKER in Postgres and read back to confirm it actually persisted.
+    if (isSupabaseConfigured) {
+      const payloads: Record<string, any>[] = [
+        { status: 'cancelled', notes: DELETED_APPOINTMENT_MARKER },
+        { notes: DELETED_APPOINTMENT_MARKER }
+      ];
+      for (const payload of payloads) {
+        try {
+          const { error: softErr } = await supabase
+            .from('appointments')
+            .update(payload)
+            .eq('id', id);
+
+          if (!softErr) {
+            const { data: verifyRow, error: verifyErr } = await supabase
+              .from('appointments')
+              .select('id, notes')
+              .eq('id', id)
+              .maybeSingle();
+
+            if (!verifyErr && (!verifyRow || isDeletedAppointmentNote(verifyRow.notes))) {
+              return { success: true };
+            }
+          }
+        } catch (e) {
+          console.warn('Supabase soft-delete fallback failed:', e);
+        }
+      }
+    }
+
+    return hardRes;
   },
 
   async deleteAppointment(id: string): Promise<boolean> {

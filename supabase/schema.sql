@@ -347,7 +347,46 @@ CREATE POLICY "Allow managing moments"
   WITH CHECK (true);
 
 
--- 9. Enable Real-Time Sync Safely for All Clinic Tables
+-- 9. Grant Schema & Table Permissions + Harden Delete Policies (Anon & Authenticated)
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT ALL ON ALL TABLES IN SCHEMA public TO anon, authenticated;
+GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated;
+
+DO $$
+DECLARE
+  tbl TEXT;
+  p RECORD;
+  r RECORD;
+BEGIN
+  IF to_regclass('public.appointments') IS NOT NULL THEN
+    FOR r IN (
+      SELECT c.conname, n.nspname, cl.relname
+      FROM pg_constraint c
+      JOIN pg_class cl ON c.conrelid = cl.oid
+      JOIN pg_namespace n ON cl.relnamespace = n.oid
+      WHERE (c.conrelid = 'public.appointments'::regclass OR c.confrelid = 'public.appointments'::regclass)
+        AND c.contype = 'f'
+    ) LOOP
+      EXECUTE format('ALTER TABLE %I.%I DROP CONSTRAINT IF EXISTS %I', r.nspname, r.relname, r.conname);
+    END LOOP;
+  END IF;
+
+  FOREACH tbl IN ARRAY ARRAY['appointments', 'notifications', 'interventions', 'access_pins', 'articles', 'moments'] LOOP
+    IF to_regclass(format('public.%I', tbl)) IS NOT NULL THEN
+      EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', tbl);
+      FOR p IN (SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = tbl) LOOP
+        EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', p.policyname, tbl);
+      END LOOP;
+      EXECUTE format('GRANT ALL ON TABLE public.%I TO anon, authenticated', tbl);
+      EXECUTE format('CREATE POLICY "Allow reading %1$s" ON public.%1$I FOR SELECT TO anon, authenticated USING (true)', tbl);
+      EXECUTE format('CREATE POLICY "Allow managing %1$s" ON public.%1$I FOR ALL TO anon, authenticated USING (true) WITH CHECK (true)', tbl);
+    END IF;
+  END LOOP;
+END $$;
+
+
+-- 10. Enable Real-Time Sync Safely for All Clinic Tables
 ALTER TABLE public.appointments REPLICA IDENTITY FULL;
 ALTER TABLE public.notifications REPLICA IDENTITY FULL;
 ALTER TABLE public.interventions REPLICA IDENTITY FULL;

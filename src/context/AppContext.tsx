@@ -15,7 +15,7 @@ import {
   DEMO_USERS
 } from '../data/initialData';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
-import { dbService } from '../lib/supabaseService';
+import { dbService, isDeletedAppointmentNote } from '../lib/supabaseService';
 import { authService, SignUpData } from '../lib/authService';
 import { playNotificationChime, triggerBrowserNotification } from '../lib/whatsappUtils';
 import { ConfirmDialogOptions } from '../components/ConfirmDialog';
@@ -59,7 +59,7 @@ interface AppContextType {
   canAccessVideo: (video: InterventionVideo) => boolean;
   addIntervention: (video: Omit<InterventionVideo, 'id'>) => void;
   updateIntervention: (id: string, updates: Partial<InterventionVideo>) => void;
-  deleteIntervention: (id: string) => Promise<boolean>;
+  deleteIntervention: (id: string) => Promise<{ success: boolean; error?: string }>;
 
   // PINs
   pins: AccessPin[];
@@ -78,15 +78,15 @@ interface AppContextType {
     targetPatientId?: string
   ) => Promise<AccessPin & { _cloudSynced?: boolean; _syncError?: string }>;
   pinSyncError: string | null;
-  revokePin: (pinId: string) => Promise<boolean>;
-  deletePin: (pinId: string) => Promise<boolean>;
+  revokePin: (pinId: string) => Promise<{ success: boolean; error?: string }>;
+  deletePin: (pinId: string) => Promise<{ success: boolean; error?: string }>;
 
   // Appointments & Real-time Health
   appointments: Appointment[];
   localBookingIds: string[];
   bookAppointment: (appointmentData: Omit<Appointment, 'id' | 'createdAt' | 'status'>) => Promise<Appointment & { _cloudSynced?: boolean; _syncError?: string }>;
   updateAppointmentStatus: (id: string, status: Appointment['status']) => void;
-  deleteAppointment: (id: string) => Promise<boolean>;
+  deleteAppointment: (id: string) => Promise<{ success: boolean; error?: string }>;
   refreshAppointments: () => Promise<void>;
   lastAppointmentsSyncAt: string | null;
   appointmentSyncError: string | null;
@@ -96,7 +96,7 @@ interface AppContextType {
   // Articles
   articles: BlogArticle[];
   publishArticle: (article: Omit<BlogArticle, 'id' | 'publishedDate'>) => void;
-  deleteArticle: (id: string) => Promise<boolean>;
+  deleteArticle: (id: string) => Promise<{ success: boolean; error?: string }>;
 
   // Notifications & Alerts
   notifications: SystemNotification[];
@@ -105,7 +105,7 @@ interface AppContextType {
   markNotificationAsRead: (id: string) => void;
   markAllNotificationsAsRead: (ids?: string[]) => void;
   clearNotifications: (ids?: string[]) => void;
-  deleteNotificationGlobal: (id: string) => Promise<boolean>;
+  deleteNotificationGlobal: (id: string) => Promise<{ success: boolean; error?: string }>;
   broadcastNotification: (title: string, message: string, targetUserId?: string) => void;
   refreshNotifications: () => Promise<void>;
   notificationSyncError: string | null;
@@ -139,7 +139,7 @@ interface AppContextType {
   // Words & Moments Gallery
   moments: WordMoment[];
   addMoment: (moment: Omit<WordMoment, 'id' | 'createdAt'>) => Promise<WordMoment>;
-  deleteMoment: (id: string) => Promise<boolean>;
+  deleteMoment: (id: string) => Promise<{ success: boolean; error?: string }>;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -186,7 +186,7 @@ const PENDING_NOTIF_KEY = 'rmc_pending_notif_ids';
 const PENDING_VIDEO_KEY = 'rmc_pending_video_ids';
 const PENDING_MOMENT_KEY = 'rmc_pending_moment_ids';
 const PENDING_PIN_KEY = 'rmc_pending_pin_ids';
-const APT_RESCUE_DONE_KEY = 'rmc_apt_rescue_v1';
+const DELETED_APT_KEY = 'rmc_deleted_apt_ids';
 const MY_BOOKINGS_KEY = 'rmc_my_booking_ids';
 const NOTIFS_KEY = 'rmc_notifications';
 const READ_NOTIFS_KEY_PREFIX = 'rmc_read_notif_ids_';
@@ -297,6 +297,8 @@ const removeIdFromList = (key: string, id: string) => {
 const getPendingAptIds = (): string[] => readIdList(PENDING_APT_KEY);
 const addPendingAptId = (id: string) => addIdToList(PENDING_APT_KEY, id);
 const removePendingAptId = (id: string) => removeIdFromList(PENDING_APT_KEY, id);
+const getDeletedAptIds = (): string[] => readIdList(DELETED_APT_KEY);
+const addDeletedAptId = (id: string) => addIdToList(DELETED_APT_KEY, id);
 
 const getPendingNotifIds = (): string[] => readIdList(PENDING_NOTIF_KEY);
 const addPendingNotifId = (id: string) => addIdToList(PENDING_NOTIF_KEY, id);
@@ -421,7 +423,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (saved) {
       try {
         const parsed: Appointment[] = JSON.parse(saved);
-        return parsed.filter((apt) => !DUMMY_APPOINTMENT_IDS.has(apt.id));
+        const deletedSet = new Set(getDeletedAptIds());
+        return parsed.filter(
+          (apt) => !DUMMY_APPOINTMENT_IDS.has(apt.id) && !deletedSet.has(apt.id) && !isDeletedAppointmentNote(apt.notes)
+        );
       } catch (e) {
         return [];
       }
@@ -540,7 +545,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   readNotifSetRef.current = new Set(readNotifIds);
   const dismissedNotifSetRef = useRef<Set<string>>(new Set(dismissedNotifIds));
   dismissedNotifSetRef.current = new Set(dismissedNotifIds);
-  const deletedAptIdsRef = useRef<Set<string>>(new Set());
+  const deletedAptIdsRef = useRef<Set<string>>(new Set(getDeletedAptIds()));
   const deletedNotifIdsRef = useRef<Set<string>>(new Set());
   const deletedVideoIdsRef = useRef<Set<string>>(new Set());
   const deletedMomentIdsRef = useRef<Set<string>>(new Set());
@@ -797,12 +802,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setLastAppointmentsSyncAt(new Date().toISOString());
 
       const cleanServer = dbAppointments.filter(
-        (a) => !DUMMY_APPOINTMENT_IDS.has(a.id) && !deletedAptIdsRef.current.has(a.id)
+        (a) => !DUMMY_APPOINTMENT_IDS.has(a.id) && !deletedAptIdsRef.current.has(a.id) && !isDeletedAppointmentNote(a.notes)
       );
       const serverIdSet = new Set(cleanServer.map((a) => a.id));
 
-      // Rescue & sync any locally-stored bookings not yet uploaded to Supabase
-      const rescueDone = localStorage.getItem(APT_RESCUE_DONE_KEY) === 'true';
+      // Sync ONLY genuinely pending local bookings that have not been deleted
       const pendingSet = new Set(getPendingAptIds());
 
       let localAppointments: Appointment[] = [];
@@ -816,8 +820,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           !serverIdSet.has(a.id) &&
           !DUMMY_APPOINTMENT_IDS.has(a.id) &&
           !deletedAptIdsRef.current.has(a.id) &&
+          !isDeletedAppointmentNote(a.notes) &&
           Boolean(a.patientName && a.date) &&
-          (pendingSet.has(a.id) || !rescueDone)
+          pendingSet.has(a.id)
       );
 
       const syncedNow: Appointment[] = [];
@@ -837,10 +842,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         })
       );
 
-      if (!rescueDone) {
-        localStorage.setItem(APT_RESCUE_DONE_KEY, 'true');
-      }
-
       cleanServer.forEach((a) => {
         if (pendingSet.has(a.id)) removePendingAptId(a.id);
       });
@@ -848,7 +849,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const byId = new Map<string, Appointment>();
       for (const a of [...syncedNow, ...stillPending, ...cleanServer]) {
-        byId.set(a.id, a);
+        if (!deletedAptIdsRef.current.has(a.id) && !isDeletedAppointmentNote(a.notes)) {
+          byId.set(a.id, a);
+        }
       }
       const merged = Array.from(byId.values()).sort(
         (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
@@ -876,6 +879,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       merged.forEach((a) => seenAptIdsRef.current.add(a.id));
       initialAptsSyncedRef.current = true;
+      appointmentsRef.current = merged;
+      try {
+        localStorage.setItem('rmc_appointments', JSON.stringify(merged));
+      } catch {}
       setAppointments(merged);
     } catch (e: any) {
       console.warn('Failed syncing appointments from Supabase:', e);
@@ -1354,7 +1361,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       })
       .on('broadcast', { event: 'appointment_created' }, async ({ payload }) => {
         const incoming = payload?.appointment as Appointment | undefined;
-        if (incoming?.id && !deletedAptIdsRef.current.has(incoming.id)) {
+        if (incoming?.id && !deletedAptIdsRef.current.has(incoming.id) && !isDeletedAppointmentNote(incoming.notes)) {
           setAppointments((prev) => {
             if (prev.some((a) => a.id === incoming.id)) return prev;
             return [incoming, ...prev];
@@ -1389,8 +1396,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       .on('broadcast', { event: 'appointment_deleted' }, ({ payload }) => {
         if (payload?.id) {
           deletedAptIdsRef.current.add(payload.id);
+          addDeletedAptId(payload.id);
           removePendingAptId(payload.id);
-          setAppointments((prev) => prev.filter((apt) => apt.id !== payload.id));
+          setPendingSyncCount(getPendingAptIds().length);
+          const next = appointmentsRef.current.filter((apt) => apt.id !== payload.id);
+          appointmentsRef.current = next;
+          try {
+            localStorage.setItem('rmc_appointments', JSON.stringify(next));
+          } catch {}
+          setAppointments(next);
         }
       })
       .on('broadcast', { event: 'intervention_created' }, async ({ payload }) => {
@@ -1887,16 +1901,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (
       id: string,
       cloudDeleteFn: (rowId: string) => Promise<{ success: boolean; error?: string }>,
-      broadcastEventName: string
-    ): Promise<boolean> => {
-      if (!isSupabaseConfigured) return true;
+      broadcastEventName: string,
+      onError?: (errMsg: string) => void
+    ): Promise<{ success: boolean; error?: string }> => {
+      if (!isSupabaseConfigured) return { success: true };
       const res = await cloudDeleteFn(id);
       if (!res.success) {
         console.warn(`Supabase delete failed for ${id}:`, res.error);
-        return false;
+        if (onError && res.error) onError(res.error);
+        return {
+          success: false,
+          error: res.error || 'Could not delete from database. Run Repair SQL in Supabase SQL Editor.'
+        };
       }
       broadcastLiveEvent(broadcastEventName, { id });
-      return true;
+      return { success: true };
     },
     [broadcastLiveEvent]
   );
@@ -1966,10 +1985,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   };
 
-  const revokePin = async (pinId: string): Promise<boolean> => {
+  const revokePin = async (pinId: string): Promise<{ success: boolean; error?: string }> => {
     if (isSupabaseConfigured) {
       const updated = await dbService.updatePinStatus(pinId, 'revoked');
-      if (!updated) return false;
+      if (!updated) {
+        return {
+          success: false,
+          error: 'Could not revoke PIN in Supabase database. Run Repair SQL in Supabase SQL Editor if RLS permissions blocked update.'
+        };
+      }
       broadcastLiveEvent('pin_updated', { id: pinId, status: 'revoked' });
     }
 
@@ -1990,12 +2014,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unlockedPinCodesRef.current = remainingCodes;
       setUnlockedPinCodes(remainingCodes);
     }
-    return true;
+    return { success: true };
   };
 
-  const deletePin = async (pinId: string): Promise<boolean> => {
-    const deleted = await performCloudDelete(pinId, dbService.deletePinDetailed, 'pin_deleted');
-    if (!deleted) return false;
+  const deletePin = async (pinId: string): Promise<{ success: boolean; error?: string }> => {
+    const result = await performCloudDelete(pinId, dbService.deletePinDetailed, 'pin_deleted');
+    if (!result.success) return result;
     deletedPinIdsRef.current.add(pinId);
     removePendingPinId(pinId);
     const targetPin = pinsRef.current.find((p) => p.id === pinId);
@@ -2012,7 +2036,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unlockedPinCodesRef.current = remainingCodes;
       setUnlockedPinCodes(remainingCodes);
     }
-    return true;
+    return { success: true };
   };
 
   // Book appointment
@@ -2100,15 +2124,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const deleteAppointment = async (id: string): Promise<boolean> => {
-    const deleted = await performCloudDelete(id, dbService.deleteAppointmentDetailed, 'appointment_deleted');
-    if (!deleted) return false;
+  const deleteAppointment = async (id: string): Promise<{ success: boolean; error?: string }> => {
+    const result = await performCloudDelete(
+      id,
+      dbService.deleteAppointmentDetailed,
+      'appointment_deleted',
+      (err) => setAppointmentSyncError(err)
+    );
+    if (!result.success) return result;
 
+    setAppointmentSyncError(null);
     deletedAptIdsRef.current.add(id);
+    addDeletedAptId(id);
     removePendingAptId(id);
     setPendingSyncCount(getPendingAptIds().length);
-    setAppointments((prev) => prev.filter((apt) => apt.id !== id));
-    return true;
+
+    const nextApts = appointmentsRef.current.filter((apt) => apt.id !== id);
+    appointmentsRef.current = nextApts;
+    try {
+      localStorage.setItem('rmc_appointments', JSON.stringify(nextApts));
+    } catch {}
+    setAppointments(nextApts);
+    return { success: true };
   };
 
   // Interventions library management
@@ -2138,14 +2175,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const deleteIntervention = async (id: string): Promise<boolean> => {
-    const deleted = await performCloudDelete(id, dbService.deleteInterventionDetailed, 'intervention_deleted');
-    if (!deleted) return false;
+  const deleteIntervention = async (id: string): Promise<{ success: boolean; error?: string }> => {
+    const result = await performCloudDelete(id, dbService.deleteInterventionDetailed, 'intervention_deleted');
+    if (!result.success) return result;
 
     deletedVideoIdsRef.current.add(id);
     removePendingVideoId(id);
     setInterventions((prev) => prev.filter((v) => v.id !== id));
-    return true;
+    return { success: true };
   };
 
   // Articles
@@ -2166,12 +2203,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const deleteArticle = async (id: string): Promise<boolean> => {
-    const deleted = await performCloudDelete(id, dbService.deleteArticleDetailed, 'article_deleted');
-    if (!deleted) return false;
+  const deleteArticle = async (id: string): Promise<{ success: boolean; error?: string }> => {
+    const result = await performCloudDelete(id, dbService.deleteArticleDetailed, 'article_deleted');
+    if (!result.success) return result;
 
     setArticles((prev) => prev.filter((art) => art.id !== id));
-    return true;
+    return { success: true };
   };
 
   // Notifications (per-viewer read/dismissed overlay so shared broadcasts stay intact for everyone else)
@@ -2238,18 +2275,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const deleteNotificationGlobal = async (id: string): Promise<boolean> => {
-    const deleted = await performCloudDelete(
+  const deleteNotificationGlobal = async (id: string): Promise<{ success: boolean; error?: string }> => {
+    const result = await performCloudDelete(
       id,
       (rowId) => dbService.deleteNotificationsDetailed([rowId]),
       'notification_deleted'
     );
-    if (!deleted) return false;
+    if (!result.success) return result;
 
     deletedNotifIdsRef.current.add(id);
     removePendingNotifId(id);
     setRawNotifications((prev) => prev.filter((n) => n.id !== id));
-    return true;
+    return { success: true };
   };
 
   const broadcastNotification = (title: string, message: string, targetUserId: string = 'all') => {
@@ -2287,14 +2324,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return newMoment;
   };
 
-  const deleteMoment = async (id: string): Promise<boolean> => {
-    const deleted = await performCloudDelete(id, dbService.deleteMomentDetailed, 'moment_deleted');
-    if (!deleted) return false;
+  const deleteMoment = async (id: string): Promise<{ success: boolean; error?: string }> => {
+    const result = await performCloudDelete(id, dbService.deleteMomentDetailed, 'moment_deleted');
+    if (!result.success) return result;
 
     deletedMomentIdsRef.current.add(id);
     removePendingMomentId(id);
     setMoments((prev) => prev.filter((m) => m.id !== id));
-    return true;
+    return { success: true };
   };
 
   return (

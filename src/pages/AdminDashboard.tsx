@@ -53,6 +53,7 @@ import {
   buildDoctorPinWhatsAppUrl,
   buildClinicBroadcastWhatsAppUrl
 } from '../lib/whatsappUtils';
+import { SUPABASE_REPAIR_SQL } from '../lib/supabaseRepairSql';
 
 type AdminTab =
   | 'overview'
@@ -74,176 +75,6 @@ const VALID_ADMIN_TABS = new Set<AdminTab>([
   'broadcast',
   'profile'
 ]);
-
-const SUPABASE_APPOINTMENT_FIX_SQL = `-- Run in Supabase Dashboard -> SQL Editor -> New Query -> Run
-CREATE TABLE IF NOT EXISTS public.appointments (
-  id TEXT PRIMARY KEY,
-  patient_id TEXT,
-  patient_name TEXT NOT NULL,
-  patient_phone TEXT NOT NULL,
-  patient_email TEXT NOT NULL,
-  service TEXT NOT NULL DEFAULT 'Psychotherapy',
-  treatment_area TEXT DEFAULT 'General Consultation',
-  type TEXT NOT NULL CHECK (type IN ('online', 'offline')),
-  date TEXT NOT NULL,
-  time_slot TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN ('confirmed', 'pending', 'completed', 'cancelled')),
-  notes TEXT,
-  created_at TIMESTAMPTZ DEFAULT NOW()
-);
-
-ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS service TEXT DEFAULT 'Psychotherapy';
-ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS treatment_area TEXT DEFAULT 'General Consultation';
-ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS notes TEXT;
-ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
-
-ALTER TABLE public.appointments ENABLE ROW LEVEL SECURITY;
-
--- Drop existing policies first so column/type migrations never fail on policy references
-DO $$
-DECLARE p RECORD;
-BEGIN
-  FOR p IN (SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'appointments') LOOP
-    EXECUTE format('DROP POLICY IF EXISTS %I ON public.appointments', p.policyname);
-  END LOOP;
-END $$;
-
-DO $$
-DECLARE r RECORD;
-BEGIN
-  FOR r IN (SELECT conname FROM pg_constraint WHERE conrelid = 'public.appointments'::regclass AND contype = 'f') LOOP
-    EXECUTE format('ALTER TABLE public.appointments DROP CONSTRAINT IF EXISTS %I', r.conname);
-  END LOOP;
-  ALTER TABLE public.appointments ALTER COLUMN patient_id TYPE TEXT USING patient_id::text;
-  ALTER TABLE public.appointments ALTER COLUMN patient_id DROP NOT NULL;
-  ALTER TABLE public.appointments ALTER COLUMN treatment_area DROP NOT NULL;
-  ALTER TABLE public.appointments ALTER COLUMN treatment_area SET DEFAULT 'General Consultation';
-  ALTER TABLE public.appointments ALTER COLUMN service SET DEFAULT 'Psychotherapy';
-EXCEPTION WHEN OTHERS THEN NULL;
-END $$;
-
-CREATE POLICY "Anyone can book an appointment" ON public.appointments FOR INSERT WITH CHECK (true);
-CREATE POLICY "Appointments are viewable by everyone" ON public.appointments FOR SELECT USING (true);
-CREATE POLICY "Allow appointment status updates" ON public.appointments FOR UPDATE USING (true) WITH CHECK (true);
-CREATE POLICY "Allow deleting appointments" ON public.appointments FOR DELETE USING (true);
-
-CREATE TABLE IF NOT EXISTS public.notifications (
-  id TEXT PRIMARY KEY,
-  user_id TEXT NOT NULL,
-  title TEXT NOT NULL,
-  message TEXT NOT NULL,
-  date TEXT NOT NULL,
-  read BOOLEAN DEFAULT false,
-  type TEXT DEFAULT 'system',
-  created_at TIMESTAMPTZ DEFAULT NOW()
-);
-
-ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS type TEXT DEFAULT 'system';
-ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS read BOOLEAN DEFAULT false;
-ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
-
-ALTER TABLE public.notifications ENABLE ROW LEVEL SECURITY;
-
-DO $$
-DECLARE p RECORD;
-BEGIN
-  FOR p IN (SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'notifications') LOOP
-    EXECUTE format('DROP POLICY IF EXISTS %I ON public.notifications', p.policyname);
-  END LOOP;
-END $$;
-
-DO $$
-DECLARE r RECORD;
-BEGIN
-  FOR r IN (SELECT conname FROM pg_constraint WHERE conrelid = 'public.notifications'::regclass AND contype = 'f') LOOP
-    EXECUTE format('ALTER TABLE public.notifications DROP CONSTRAINT IF EXISTS %I', r.conname);
-  END LOOP;
-  ALTER TABLE public.notifications ALTER COLUMN user_id TYPE TEXT USING user_id::text;
-EXCEPTION WHEN OTHERS THEN NULL;
-END $$;
-
-CREATE POLICY "Notifications are viewable by everyone" ON public.notifications FOR SELECT USING (true);
-CREATE POLICY "Allow managing notifications" ON public.notifications FOR ALL USING (true) WITH CHECK (true);
-
-CREATE TABLE IF NOT EXISTS public.access_pins (
-  id TEXT PRIMARY KEY,
-  code TEXT UNIQUE NOT NULL,
-  patient_id TEXT,
-  patient_name TEXT NOT NULL,
-  assigned_video_ids TEXT[] DEFAULT '{}',
-  created_at TIMESTAMPTZ DEFAULT NOW(),
-  expires_at TIMESTAMPTZ NOT NULL,
-  status TEXT NOT NULL DEFAULT 'active',
-  issued_by TEXT,
-  notes TEXT
-);
-
-ALTER TABLE public.access_pins ADD COLUMN IF NOT EXISTS assigned_video_ids TEXT[] DEFAULT '{}';
-ALTER TABLE public.access_pins ADD COLUMN IF NOT EXISTS issued_by TEXT;
-ALTER TABLE public.access_pins ADD COLUMN IF NOT EXISTS notes TEXT;
-ALTER TABLE public.access_pins ENABLE ROW LEVEL SECURITY;
-
-DO $$
-DECLARE p RECORD;
-BEGIN
-  FOR p IN (SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'access_pins') LOOP
-    EXECUTE format('DROP POLICY IF EXISTS %I ON public.access_pins', p.policyname);
-  END LOOP;
-END $$;
-
-DO $$
-DECLARE r RECORD;
-BEGIN
-  FOR r IN (SELECT conname FROM pg_constraint WHERE conrelid = 'public.access_pins'::regclass AND contype = 'f') LOOP
-    EXECUTE format('ALTER TABLE public.access_pins DROP CONSTRAINT IF EXISTS %I', r.conname);
-  END LOOP;
-  ALTER TABLE public.access_pins ALTER COLUMN patient_id TYPE TEXT USING patient_id::text;
-  ALTER TABLE public.access_pins ALTER COLUMN patient_id DROP NOT NULL;
-EXCEPTION WHEN OTHERS THEN NULL;
-END $$;
-
-CREATE POLICY "Access pins are viewable by anyone" ON public.access_pins FOR SELECT USING (true);
-CREATE POLICY "Psychologist or authenticated users can manage pins" ON public.access_pins FOR ALL USING (true) WITH CHECK (true);
-
-ALTER TABLE public.interventions ADD COLUMN IF NOT EXISTS is_restricted BOOLEAN DEFAULT true;
-ALTER TABLE public.interventions ENABLE ROW LEVEL SECURITY;
-DO $$
-DECLARE p RECORD;
-BEGIN
-  FOR p IN (SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'interventions') LOOP
-    EXECUTE format('DROP POLICY IF EXISTS %I ON public.interventions', p.policyname);
-  END LOOP;
-END $$;
-CREATE POLICY "Interventions are viewable by everyone" ON public.interventions FOR SELECT USING (true);
-CREATE POLICY "Allow managing interventions" ON public.interventions FOR ALL USING (true) WITH CHECK (true);
-
-ALTER TABLE public.appointments REPLICA IDENTITY FULL;
-ALTER TABLE public.notifications REPLICA IDENTITY FULL;
-ALTER TABLE public.access_pins REPLICA IDENTITY FULL;
-ALTER TABLE public.interventions REPLICA IDENTITY FULL;
-
-DO $$
-DECLARE
-  is_all BOOLEAN := false;
-  tbl TEXT;
-BEGIN
-  SELECT puballtables INTO is_all FROM pg_publication WHERE pubname = 'supabase_realtime';
-  IF FOUND AND NOT is_all THEN
-    FOREACH tbl IN ARRAY ARRAY['appointments', 'notifications', 'access_pins', 'interventions', 'articles', 'moments'] LOOP
-      IF NOT EXISTS (
-        SELECT 1 FROM pg_publication_tables
-        WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = tbl
-      ) THEN
-        BEGIN
-          EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I', tbl);
-        EXCEPTION WHEN OTHERS THEN NULL;
-        END;
-      END IF;
-    END LOOP;
-  END IF;
-END $$;
-
-NOTIFY pgrst, 'reload schema';`;
 
 export const AdminDashboard: React.FC = () => {
   const {
@@ -367,9 +198,18 @@ export const AdminDashboard: React.FC = () => {
   };
 
   const handleCopyRepairSql = () => {
-    navigator.clipboard.writeText(SUPABASE_APPOINTMENT_FIX_SQL);
+    navigator.clipboard.writeText(SUPABASE_REPAIR_SQL);
     setSqlCopied(true);
     setTimeout(() => setSqlCopied(false), 2500);
+  };
+
+  const confirmDeleteAppointment = (apt: Appointment) => {
+    requestConfirm({
+      title: 'Delete Appointment?',
+      message: `Are you sure you want to permanently delete the appointment for ${apt.patientName} (${apt.date} at ${apt.timeSlot})?`,
+      confirmLabel: 'Yes, Delete',
+      onConfirm: () => deleteAppointment(apt.id)
+    });
   };
 
   useEffect(() => {
@@ -1179,6 +1019,14 @@ export const AdminDashboard: React.FC = () => {
                         >
                           Mark Done
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => confirmDeleteAppointment(apt)}
+                          className="p-1.5 rounded-md border border-neutral-300 text-neutral-400 hover:text-red-600 hover:border-red-300 transition-colors"
+                          title="Delete Appointment"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
                   ))
@@ -1386,14 +1234,7 @@ export const AdminDashboard: React.FC = () => {
 
                       <button
                         type="button"
-                        onClick={() =>
-                          requestConfirm({
-                            title: 'Delete Appointment?',
-                            message: `Are you sure you want to permanently delete the appointment for ${apt.patientName} (${apt.date} at ${apt.timeSlot})?`,
-                            confirmLabel: 'Yes, Delete',
-                            onConfirm: () => deleteAppointment(apt.id)
-                          })
-                        }
+                        onClick={() => confirmDeleteAppointment(apt)}
                         className="p-1.5 border border-neutral-300 text-neutral-400 hover:text-red-600 hover:border-red-300 rounded-lg transition-colors"
                         title="Delete Appointment"
                       >
